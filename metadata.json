@@ -1,0 +1,6 @@
+{
+  "name": "ApexForge — Salesforce Apex Workbench",
+  "description": "AI-powered Salesforce Apex IDE with real-time governor limit diagnostics, automated test suite generation, and Search-grounded documentation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

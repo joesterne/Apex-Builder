@@ -1,0 +1,165 @@
+export type ApexFileKind = 'class' | 'trigger' | 'test';
+
+export interface ApexFile {
+  id: string;
+  name: string;
+  kind: ApexFileKind;
+  apiVersion: string;
+  code: string;
+  updatedAt: string;
+  targetFileId?: string;
+}
+
+export type ApexDiagnosticSeverity = 'error' | 'warning' | 'info';
+
+export interface ApexDiagnostic {
+  id: string;
+  fileId: string;
+  line: number;
+  ruleId: string;
+  severity: ApexDiagnosticSeverity;
+  message: string;
+  suggestion: string;
+}
+
+export interface ApexSymbol {
+  name: string;
+  kind: 'class' | 'trigger' | 'method' | 'property';
+  line: number;
+  signature: string;
+  isTest?: boolean;
+}
+
+export interface ApexGovernorMetrics {
+  soqlQueries: number;
+  soqlLimit: number;
+  dmlStatements: number;
+  dmlLimit: number;
+  dmlRows: number;
+  dmlRowsLimit: number;
+  cpuTimeMs: number;
+  cpuLimitMs: number;
+  heapKb: number;
+  heapLimitKb: number;
+}
+
+export interface ApexTestMethodResult {
+  name: string;
+  status: 'pass' | 'fail';
+  durationMs: number;
+  assertionsPassed: number;
+  assertionsFailed: number;
+  message?: string;
+  governor: ApexGovernorMetrics;
+  logs: string[];
+}
+
+export interface ApexTestRunResult {
+  testFileId: string;
+  testClassName: string;
+  targetFileId?: string;
+  targetFileName?: string;
+  passed: number;
+  failed: number;
+  durationMs: number;
+  coveragePercent: number;
+  coveredLines: number[];
+  uncoveredLines: number[];
+  executableLines: number[];
+  methods: ApexTestMethodResult[];
+  ranAt: string;
+}
+
+export interface GroundingSource {
+  title: string;
+  uri: string;
+}
+
+export interface AiSuggestionResponse {
+  summary: string;
+  suggestedCode: string;
+  changes: string[];
+  governorImpact: string;
+  modelUsed: string;
+}
+
+export interface AiGeneratedTestsResponse {
+  testClassName: string;
+  testCode: string;
+  testCases: string[];
+  coverageNotes: string;
+  modelUsed: string;
+}
+
+export interface DocsSearchResponse {
+  answer: string;
+  sources: GroundingSource[];
+  modelUsed: string;
+}
+
+export type SelectivityTier = 'Selective' | 'Borderline' | 'Non-Selective';
+export type ScanRiskLevel = 'Low' | 'Medium' | 'High';
+
+export interface SoqlRelationshipNode {
+  path: string;
+  kind: 'parent-lookup' | 'child-subquery';
+  note: string;
+}
+
+export interface SoqlStaticFinding {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  category: 'selectivity' | 'relationship' | 'table-scan' | 'security';
+  message: string;
+  recommendation: string;
+}
+
+export interface ExtractedSoqlQuery {
+  id: string;
+  fileId: string;
+  fileName: string;
+  line: number;
+  rawSoql: string;
+  sobject: string;
+  hasWhere: boolean;
+  hasLimit: boolean;
+  hasUserMode: boolean;
+}
+
+export interface SoqlStaticAnalysis {
+  sobject: string;
+  fields: string[];
+  whereClause: string | null;
+  orderByClause: string | null;
+  limitValue: number | null;
+  hasUserMode: boolean;
+  selectivity: SelectivityTier;
+  tableScanRisk: ScanRiskLevel;
+  relationshipDepth: number;
+  subqueryCount: number;
+  relationships: SoqlRelationshipNode[];
+  indexedFilters: string[];
+  nonSelectiveFilters: string[];
+  findings: SoqlStaticFinding[];
+}
+
+export interface SoqlAiFilterItem {
+  expression: string;
+  indexed: boolean;
+  reason: string;
+}
+
+export interface SoqlAiAnalysisResponse {
+  selectivityVerdict: SelectivityTier;
+  tableScanRisk: ScanRiskLevel;
+  estimatedPlanNote: string;
+  selectiveFilters: SoqlAiFilterItem[];
+  relationshipAnalysis: Array<{
+    path: string;
+    kind: string;
+    note: string;
+  }>;
+  tableScanRisks: string[];
+  optimizedSoql: string;
+  modelUsed: string;
+}

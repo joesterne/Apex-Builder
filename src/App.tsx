@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, Sun } from 'lucide-react';
+import { Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, Sun } from 'lucide-react';
 import { AiAssistantDrawer, type AssistantMode } from './components/AiAssistantDrawer';
 import { ApexCodeEditor } from './components/ApexCodeEditor';
 import { BottomDiagnosticsPanel, type BottomTab } from './components/BottomDiagnosticsPanel';
+import { BulkificationCheckerView } from './components/BulkificationCheckerView';
 import { DocsSearchView } from './components/DocsSearchView';
 import { NewFileModal } from './components/NewFileModal';
 import { SoqlAnalyzerView } from './components/SoqlAnalyzerView';
@@ -14,12 +15,14 @@ import { analyzeApexFile, extractApexSymbols } from './lib/apexAnalyzer';
 import { formatApexCode, getSfdxPath } from './lib/apexFormatter';
 import { SEED_APEX_FILES } from './lib/apexSeeds';
 import { runApexTestSuite } from './lib/apexTestEngine';
+import { checkWorkspaceBulkification } from './lib/bulkificationChecker';
 import type {
   AiGeneratedTestsResponse,
   AiSuggestionResponse,
   ApexDiagnostic,
   ApexFile,
   ApexTestRunResult,
+  BulkificationFinding,
 } from './lib/apexTypes';
 
 const STORAGE_FILES_KEY = 'apexforge_files_v1';
@@ -156,6 +159,7 @@ export default function App() {
 
   const activeDiagnostics = diagnosticsByFile[activeFile.id] || [];
   const activeSymbols = useMemo(() => extractApexSymbols(activeFile), [activeFile]);
+  const workspaceBulkification = useMemo(() => checkWorkspaceBulkification(files), [files]);
 
   // Line coverage for the currently viewed source file from latest test results
   const activeCoverage = useMemo(() => {
@@ -201,8 +205,11 @@ export default function App() {
 
   const handleRequestSuggestion = async (
     customPrompt?: string,
-    overrideMode?: 'bulkify' | 'deep-audit' | 'autocomplete' | 'explain'
+    overrideMode?: 'bulkify' | 'deep-audit' | 'autocomplete' | 'explain',
+    targetFileOverride?: ApexFile
   ) => {
+    const targetFile = targetFileOverride || activeFile;
+    const targetDiagnostics = diagnosticsByFile[targetFile.id] || [];
     setAiLoading(true);
     setAiError(null);
     setSuggestion(null);
@@ -212,17 +219,17 @@ export default function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          fileName: activeFile.name,
-          code: activeFile.code,
+          fileName: targetFile.name,
+          code: targetFile.code,
           prompt: customPrompt || aiPrompt.trim() || undefined,
           mode: overrideMode || (aiMode === 'autocomplete' ? 'autocomplete' : 'bulkify'),
-          diagnostics: activeDiagnostics.map((d) => ({
+          diagnostics: targetDiagnostics.map((d) => ({
             line: d.line,
             ruleId: d.ruleId,
             message: d.message,
           })),
           workspaceContext: files
-            .filter((f) => f.id !== activeFile.id)
+            .filter((f) => f.id !== targetFile.id)
             .slice(0, 3)
             .map((f) => ({ name: f.name, kind: f.kind, code: f.code })),
         }),
@@ -353,6 +360,20 @@ export default function App() {
     handleRequestSuggestion(prompt, 'bulkify');
   };
 
+  const handleBulkifyFileWithAi = (fileId: string, detailPrompt?: string) => {
+    const targetFile = files.find((f) => f.id === fileId);
+    if (!targetFile) return;
+    setActiveFileId(targetFile.id);
+    setActiveSection('workbench');
+    setPendingEditorSuggestion(null);
+    setAiMode('bulkify');
+    const prompt =
+      detailPrompt ||
+      `Bulkify ${targetFile.name} to eliminate DML/SOQL inside loops and non-bulkified collection operations.`;
+    setAiPrompt(prompt);
+    handleRequestSuggestion(prompt, 'bulkify', targetFile);
+  };
+
   const handleCreateFile = (newFile: ApexFile) => {
     setFiles((prev) => [...prev, newFile]);
     setActiveFileId(newFile.id);
@@ -396,12 +417,13 @@ export default function App() {
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {/* Mobile Section Switcher */}
-          <div className="flex md:hidden items-center gap-1 mr-2">
+          <div className="flex md:hidden items-center gap-1 mr-2 overflow-x-auto">
             {(
               [
                 ['workbench', 'Workbench'],
                 ['tests', 'Tests'],
                 ['soql', 'SOQL'],
+                ['bulkify', 'Bulkify'],
                 ['docs', 'Docs'],
                 ['vscode', 'VS Code'],
               ] as Array<[AppSection, string]>
@@ -410,7 +432,7 @@ export default function App() {
                 key={sec}
                 type="button"
                 onClick={() => setActiveSection(sec)}
-                className={`px-2 py-1 rounded text-xs font-medium ${
+                className={`px-2 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
                   activeSection === sec
                     ? 'bg-sky-600 text-white'
                     : 'text-slate-600 dark:text-slate-400'
@@ -426,7 +448,24 @@ export default function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              setActiveSection((prev) => (prev === 'bulkify' ? 'workbench' : 'bulkify'))
+            }
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              activeSection === 'bulkify'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="tabular-nums">
+              Bulkification Check ({workspaceBulkification.totalFindings})
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => setCompactVsCodeMode((v) => !v)}
@@ -537,7 +576,21 @@ export default function App() {
               activeFile={activeFile}
               diagnostics={activeDiagnostics}
               latestTestResults={testResults}
+              workspaceBulkification={workspaceBulkification}
               onJumpToLine={(line) => setActiveLine(line)}
+              onJumpToFileLine={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setPendingEditorSuggestion(null);
+              }}
+              onOpenFullBulkificationView={() => setActiveSection('bulkify')}
+              onBulkifyFinding={(finding: BulkificationFinding) => {
+                setActiveLine(finding.line);
+                handleBulkifyFileWithAi(
+                  finding.fileId,
+                  `Fix ${finding.ruleId} in ${finding.fileName} on line ${finding.line}: ${finding.message} Recommended pattern: ${finding.fixPattern}`
+                );
+              }}
               onFixWithAi={handleFixWithAi}
             />
           </div>
@@ -586,6 +639,20 @@ export default function App() {
             setActiveLine(line);
             setActiveSection('workbench');
           }}
+        />
+      )}
+
+      {activeSection === 'bulkify' && (
+        <BulkificationCheckerView
+          files={files}
+          summary={workspaceBulkification}
+          onJumpToSource={(fileId, line) => {
+            setActiveFileId(fileId);
+            setActiveLine(line);
+            setActiveSection('workbench');
+            setPendingEditorSuggestion(null);
+          }}
+          onBulkifyFileWithAi={handleBulkifyFileWithAi}
         />
       )}
 

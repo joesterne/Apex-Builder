@@ -1,9 +1,15 @@
 import { useState } from 'react';
-import { AlertCircle, AlertTriangle, Check, Copy, Info, Terminal } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Copy, Info, Terminal } from 'lucide-react';
 import { buildSfdxCommands, generateMetadataXml, getSfdxPath } from '../lib/apexFormatter';
-import type { ApexDiagnostic, ApexFile, ApexTestRunResult } from '../lib/apexTypes';
+import type {
+  ApexDiagnostic,
+  ApexFile,
+  ApexTestRunResult,
+  BulkificationFinding,
+  WorkspaceBulkificationSummary,
+} from '../lib/apexTypes';
 
-export type BottomTab = 'problems' | 'tests' | 'governor' | 'sfdx';
+export type BottomTab = 'problems' | 'tests' | 'governor' | 'bulkification' | 'sfdx';
 
 interface BottomDiagnosticsPanelProps {
   activeTab: BottomTab;
@@ -11,7 +17,11 @@ interface BottomDiagnosticsPanelProps {
   activeFile: ApexFile;
   diagnostics: ApexDiagnostic[];
   latestTestResults: ApexTestRunResult[];
+  workspaceBulkification: WorkspaceBulkificationSummary;
   onJumpToLine: (line: number) => void;
+  onJumpToFileLine: (fileId: string, line: number) => void;
+  onOpenFullBulkificationView: () => void;
+  onBulkifyFinding: (finding: BulkificationFinding) => void;
   onFixWithAi: (diagnostic: ApexDiagnostic) => void;
 }
 
@@ -21,7 +31,11 @@ export function BottomDiagnosticsPanel({
   activeFile,
   diagnostics,
   latestTestResults,
+  workspaceBulkification,
   onJumpToLine,
+  onJumpToFileLine,
+  onOpenFullBulkificationView,
+  onBulkifyFinding,
   onFixWithAi,
 }: BottomDiagnosticsPanelProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -117,6 +131,20 @@ export function BottomDiagnosticsPanel({
             }`}
           >
             Governor Limits
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'bulkification'}
+            onClick={() => onChangeTab('bulkification')}
+            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'bulkification'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Bulkification ({workspaceBulkification.totalFindings})
           </button>
 
           <button
@@ -336,6 +364,92 @@ export function BottomDiagnosticsPanel({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {activeTab === 'bulkification' && (
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
+              <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                <span>{workspaceBulkification.totalFilesScanned} files scanned</span>
+                <span aria-hidden="true">·</span>
+                <span className={workspaceBulkification.dmlInLoopCount > 0 ? 'text-red-600 dark:text-red-400 font-semibold' : ''}>
+                  {workspaceBulkification.dmlInLoopCount} DML in loops
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={workspaceBulkification.soqlInLoopCount > 0 ? 'text-red-600 dark:text-red-400 font-semibold' : ''}>
+                  {workspaceBulkification.soqlInLoopCount} SOQL in loops
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={workspaceBulkification.collectionAntiPatternCount > 0 ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}>
+                  {workspaceBulkification.collectionAntiPatternCount} collection anti-patterns
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onOpenFullBulkificationView}
+                className="inline-flex items-center gap-1 text-xs font-medium text-sky-700 dark:text-sky-300 hover:underline whitespace-nowrap shrink-0"
+              >
+                <span>Open Full Checker</span>
+                <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {workspaceBulkification.findings.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-3 text-center">
+                All workspace Apex classes and triggers pass bulkification checks.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {workspaceBulkification.findings.map((finding) => (
+                  <div
+                    key={finding.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-2 px-2 hover:bg-slate-50 dark:hover:bg-slate-900/50 rounded"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onJumpToFileLine(finding.fileId, finding.line)}
+                      className="flex items-start gap-2.5 text-left min-w-0 flex-1"
+                    >
+                      {finding.severity === 'error' ? (
+                        <AlertCircle
+                          className="w-4 h-4 mt-0.5 shrink-0 text-red-600 dark:text-red-400"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <AlertTriangle
+                          className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs text-slate-900 dark:text-slate-100 font-medium">
+                          {finding.message}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
+                            {finding.fileName}:{finding.line}
+                          </span>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span className="font-mono">{finding.ruleId}</span>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span>{finding.fixPattern}</span>
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onBulkifyFinding(finding)}
+                      className="px-2.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-50 dark:hover:bg-sky-950/60 rounded transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Bulkify with AI
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 

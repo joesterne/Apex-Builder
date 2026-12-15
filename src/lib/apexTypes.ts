@@ -163,3 +163,49 @@ export interface SoqlAiAnalysisResponse {
   optimizedSoql: string;
   modelUsed: string;
 }
+
+export type BulkificationCategory =
+  | 'dml-in-loop'
+  | 'soql-in-loop'
+  | 'non-bulkified-collection'
+  | 'async-or-callout-in-loop';
+
+export type BulkFileStatus = 'Bulk-Safe' | 'Needs Review' | 'Non-Bulkified';
+
+export interface BulkificationFinding {
+  id: string;
+  fileId: string;
+  fileName: string;
+  line: number;
+  ruleId: string;
+  category: BulkificationCategory;
+  severity: 'error' | 'warning';
+  codeSnippet: string;
+  message: string;
+  fixPattern: string;
+}
+
+export interface FileBulkificationReport {
+  fileId: string;
+  fileName: string;
+  kind: ApexFileKind;
+  status: BulkFileStatus;
+  dmlInLoopCount: number;
+  soqlInLoopCount: number;
+  collectionAntiPatternCount: number;
+  asyncInLoopCount: number;
+  findings: BulkificationFinding[];
+}
+
+export interface WorkspaceBulkificationSummary {
+  totalFilesScanned: number;
+  bulkSafeFiles: number;
+  filesWithIssues: number;
+  totalFindings: number;
+  dmlInLoopCount: number;
+  soqlInLoopCount: number;
+  collectionAntiPatternCount: number;
+  asyncInLoopCount: number;
+  fileReports: FileBulkificationReport[];
+  findings: BulkificationFinding[];
+}

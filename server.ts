@@ -187,9 +187,24 @@ For code suggestions:
       const baseClassName = (fileName || 'TargetClass.cls').replace(/\.(cls|trigger)$/i, '');
       const defaultTestName = `${baseClassName}Test`;
 
+      const hasHttpCallout = /\bHttp(?:Request|Response)?\b|\.\s*setEndpoint\s*\(/i.test(code);
+      const hasQueryLocator = /\bDatabase\.(?:Batchable|QueryLocator|getQueryLocator)\b/i.test(code);
+      const stubRequirements: string[] = [];
+      if (hasHttpCallout) {
+        stubRequirements.push(
+          'Include an inner @isTest class implementing HttpCalloutMock and register Test.setMock(HttpCalloutMock.class, ...) covering both 2xx success and non-2xx error handling.'
+        );
+      }
+      if (hasQueryLocator) {
+        stubRequirements.push(
+          'Seed up to 200 records in @testSetup matching the Database.getQueryLocator filter, verify Database.QueryLocatorIterator.hasNext() on start(), and execute Database.executeBatch(..., 200) inside Test.startTest()/Test.stopTest().'
+        );
+      }
+
       const contents = `Target Apex File: ${fileName || 'TargetClass.cls'}
 Desired Test Class Name: ${defaultTestName}
 Developer Focus: ${focusPrompt || 'Achieve 95%+ line coverage including @testSetup, positive path, negative/exception path, null/empty guards, and a 200-record bulk governor test.'}
+${stubRequirements.length > 0 ? `\nIntegration & Batch Stub Requirements:\n- ${stubRequirements.join('\n- ')}` : ''}
 
 Source Code Under Test:
 \`\`\`apex
@@ -204,6 +219,8 @@ ${existingTestCode ? `Existing Test Class:\n\`\`\`apex\n${existingTestCode}\n\`\
         config: {
           systemInstruction: `You are a Salesforce Apex Test Automation Engineer.
 Generate a complete, compilable @isTest Apex test class using modern Salesforce Assert.* methods (Assert.areEqual, Assert.isTrue, Assert.isNotNull), @testSetup, Test.startTest()/Test.stopTest(), and a 200-record bulk test.
+When HTTP callouts exist, always generate an HttpCalloutMock inner class and Test.setMock(HttpCalloutMock.class, ...).
+When Database.Batchable or Database.QueryLocator exists, always test start()/Database.QueryLocator and Database.executeBatch(..., 200) with single-chunk test records.
 Never use @isTest(SeeAllData=true).
 Return valid JSON matching the schema, with raw Apex code in "testCode" (no markdown fences).`,
           thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },

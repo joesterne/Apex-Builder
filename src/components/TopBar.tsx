@@ -1,6 +1,6 @@
-import { Play } from 'lucide-react';
+import { Loader2, Play } from 'lucide-react';
 
-export type AppSection = 'workbench' | 'tests' | 'soql' | 'bulkify' | 'docs' | 'vscode';
+export type AppSection = 'workbench' | 'tests' | 'soql' | 'bulkify' | 'rules' | 'docs' | 'vscode';
 
 interface TopBarProps {
   activeSection: AppSection;
@@ -65,9 +65,13 @@ export function TopBar({
           type="button"
           onClick={onRunAllTests}
           disabled={isRunningTests}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
+          className="inline-flex items-center justify-center gap-2 min-w-[124px] px-4 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-70 rounded-lg transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950"
         >
-          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+          {isRunningTests ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+          ) : (
+            <Play className="w-3.5 h-3.5" aria-hidden="true" />
+          )}
           <span>{isRunningTests ? 'Running...' : 'Run All Tests'}</span>
         </button>
       </div>

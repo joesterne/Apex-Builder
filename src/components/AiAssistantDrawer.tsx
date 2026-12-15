@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { ArrowRight, Check, FlaskConical, Loader2, ShieldAlert, Wand2, Zap } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Check, FlaskConical, Loader2, ShieldAlert, ShieldCheck, Wand2, Zap } from 'lucide-react';
+import { detectIntegrationPatterns, generateTestStubForTarget } from '../lib/testStubGenerator';
 import type {
   AiGeneratedTestsResponse,
   AiSuggestionResponse,
@@ -25,6 +26,7 @@ interface AiAssistantDrawerProps {
   onRequestGenerateTests: (focusPrompt?: string) => void;
   onApplySuggestionToEditor: () => void;
   onApplyGeneratedTests: () => void;
+  onSaveDirectStub: (stubFile: ApexFile) => void;
 }
 
 export function AiAssistantDrawer({
@@ -42,8 +44,34 @@ export function AiAssistantDrawer({
   onRequestGenerateTests,
   onApplySuggestionToEditor,
   onApplyGeneratedTests,
+  onSaveDirectStub,
 }: AiAssistantDrawerProps) {
   const [appliedBanner, setAppliedBanner] = useState<string | null>(null);
+  const integrationDetection = useMemo(
+    () => detectIntegrationPatterns(activeFile),
+    [activeFile]
+  );
+
+  const handleCreateInstantStub = () => {
+    const kind = integrationDetection.recommendedStubKind || 'http-callout';
+    const stub = generateTestStubForTarget({
+      targetClassName: integrationDetection.detectedClassName,
+      stubKind: kind,
+      detection: integrationDetection,
+      includeNegativeCase: true,
+    });
+    onSaveDirectStub({
+      id: `${stub.testClassName.toLowerCase()}-${Date.now()}`,
+      name: `${stub.testClassName}.cls`,
+      kind: 'test',
+      apiVersion: activeFile.apiVersion || '62.0',
+      targetFileId: activeFile.kind !== 'test' ? activeFile.id : undefined,
+      code: stub.stubCode,
+      updatedAt: new Date().toISOString(),
+    });
+    setAppliedBanner(`Saved ${stub.testClassName}.cls mock stub & ran suite.`);
+    setTimeout(() => setAppliedBanner(null), 2500);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,6 +243,24 @@ export function AiAssistantDrawer({
             <FlaskConical className="w-3 h-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
             <span>Auto-Test 200 Rows</span>
           </button>
+
+          {activeFile.kind !== 'test' && (
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={handleCreateInstantStub}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-sky-400 rounded-md transition-colors"
+            >
+              <ShieldCheck className="w-3 h-3 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+              <span>
+                {integrationDetection.recommendedStubKind === 'query-locator'
+                  ? 'Stub QueryLocator'
+                  : integrationDetection.recommendedStubKind === 'batch-with-callout'
+                    ? 'Stub Batch + Callout'
+                    : 'Stub HttpCalloutMock'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 

@@ -144,6 +144,38 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
     const assertionsCount = countAssertions(method.body);
     const invokedTargetMethods = targetClassName ? findInvokedMethods(method.body, targetClassName) : [];
 
+    // Also include instance invocations (e.g. batchJob.start(null), batchJob.execute(...)) and Database.executeBatch(...)
+    if (targetFile) {
+      const targetHasBatch = /\bDatabase\.Batchable\s*</i.test(targetFile.code);
+      const invokesExecuteBatch =
+        /\bDatabase\.executeBatch\s*\(/i.test(method.body) &&
+        (!targetClassName || method.body.includes(targetClassName));
+      if (targetHasBatch && invokesExecuteBatch) {
+        for (const mName of ['start', 'execute', 'finish']) {
+          if (!invokedTargetMethods.includes(mName)) {
+            invokedTargetMethods.push(mName);
+          }
+        }
+      }
+      for (const instMethod of ['start', 'execute', 'finish']) {
+        const instCall = new RegExp(`\\.[ \\t]*${instMethod}\\s*\\(`);
+        if (instCall.test(method.body) && !invokedTargetMethods.includes(instMethod)) {
+          invokedTargetMethods.push(instMethod);
+        }
+      }
+    }
+
+    const targetPerformsCallout = targetFile
+      ? /\bHttpRequest\b|\.\s*send\s*\(\s*\w+\s*\)/i.test(targetFile.code)
+      : false;
+    const testSetsCalloutMock =
+      /\bTest\.setMock\s*\(\s*HttpCalloutMock\.class/i.test(method.body) ||
+      /\bHttpCalloutMock\b/.test(method.body);
+    const missingCalloutMock =
+      targetPerformsCallout &&
+      invokedTargetMethods.length > 0 &&
+      !testSetsCalloutMock;
+
     // Count SOQL and DML inside test setup/body
     const testSoql = (method.body.match(/\[\s*SELECT\b/gi) || []).length;
     const testDml = (method.body.match(/\b(?:insert|update|upsert|delete)\b/gi) || []).length;
@@ -220,6 +252,7 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
     const logs: string[] = [
       `EXECUTION_STARTED`,
       hasTestSetup ? `TEST_SETUP_EXECUTED` : `NO_TEST_SETUP`,
+      ...(testSetsCalloutMock ? [`CALLOUT_MOCK_REGISTERED HttpCalloutMock`] : []),
       ...(invokedTargetMethods.length > 0
         ? invokedTargetMethods.map((m) => `METHOD_ENTRY ${targetClassName}.${m} (batch=${batchSize})`)
         : [`LOCAL_ASSERTION_SCOPE`]),
@@ -227,6 +260,19 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
       `LIMIT_USAGE_FOR_NS DML_STATEMENTS: ${totalDml} out of 150`,
       `LIMIT_USAGE_FOR_NS CPU_TIME: ${cpuTimeMs} ms out of 10000`
     ];
+
+    if (missingCalloutMock) {
+      return {
+        name: method.name,
+        status: 'fail',
+        durationMs: cpuTimeMs,
+        assertionsPassed: 0,
+        assertionsFailed: 1,
+        message: 'System.CalloutException: Methods defined as TestMethod do not support Web service callouts. Register Test.setMock(HttpCalloutMock.class, new ...).',
+        governor,
+        logs: [...logs, `FATAL_ERROR System.CalloutException: Missing Test.setMock(HttpCalloutMock.class, ...)`]
+      };
+    }
 
     if (trippedSoqlLoop) {
       return {

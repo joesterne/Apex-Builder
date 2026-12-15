@@ -209,3 +209,109 @@ export interface WorkspaceBulkificationSummary {
   fileReports: FileBulkificationReport[];
   findings: BulkificationFinding[];
 }
+
+export type StubKind = 'http-callout' | 'query-locator' | 'batch-with-callout';
+
+export interface IntegrationDetection {
+  hasHttpCallout: boolean;
+  hasQueryLocator: boolean;
+  isBatchable: boolean;
+  allowsCallouts: boolean;
+  detectedClassName: string;
+  detectedEndpoints: string[];
+  detectedHttpMethods: string[];
+  detectedQueryLocatorSObject: string;
+  detectedQueryLocatorQuery: string | null;
+  detectedPublicMethods: string[];
+  recommendedStubKind: StubKind | null;
+}
+
+export interface StubGeneratorOptions {
+  targetClassName: string;
+  stubKind: StubKind;
+  detection?: IntegrationDetection;
+  httpMethod?: string;
+  endpointPattern?: string;
+  httpStatusCode?: number;
+  httpResponseBody?: string;
+  queryLocatorSObject?: string;
+  queryLocatorWhere?: string;
+  batchSize?: number;
+  includeNegativeCase?: boolean;
+}
+
+export interface GeneratedStubResult {
+  stubKind: StubKind;
+  mockClassName: string;
+  testClassName: string;
+  stubCode: string;
+  notes: string[];
+}
+
+export interface TestExecutionProgress {
+  isRunning: boolean;
+  mode: 'all' | 'single';
+  totalClasses: number;
+  completedClasses: number;
+  currentClassName: string | null;
+  runningTestFileIds: string[];
+  lastRunSeq: number;
+}
+
+export type ApexAstNodeType =
+  | 'CompilationUnit'
+  | 'ClassDeclaration'
+  | 'TriggerDeclaration'
+  | 'MethodDeclaration'
+  | 'ForStatement'
+  | 'WhileStatement'
+  | 'IfStatement'
+  | 'CatchBlock'
+  | 'SoqlExpression'
+  | 'DmlStatement'
+  | 'MethodCallExpression';
+
+export interface ApexAstNode {
+  id: string;
+  type: ApexAstNodeType;
+  label: string;
+  line: number;
+  endLine: number;
+  properties: Record<string, string | number | boolean>;
+  children: ApexAstNode[];
+}
+
+export type AstConditionOperator =
+  | 'equals'
+  | 'not_equals'
+  | 'contains'
+  | 'not_contains'
+  | 'matches_regex'
+  | 'gt'
+  | 'lt'
+  | 'is_true'
+  | 'is_false';
+
+export interface AstRulePredicate {
+  id: string;
+  field: string;
+  operator: AstConditionOperator;
+  value: string;
+}
+
+export type AstRuleScope = 'all' | 'non-test' | 'class' | 'trigger' | 'test';
+
+export interface CustomAstRule {
+  id: string;
+  ruleId: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  severity: ApexDiagnosticSeverity;
+  scope: AstRuleScope;
+  targetNodeType: ApexAstNodeType;
+  matchMode: 'all' | 'any';
+  ancestorRequirement: ApexAstNodeType | 'none';
+  predicates: AstRulePredicate[];
+  suggestion: string;
+}

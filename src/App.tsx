@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, Sun } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
+import { FileSpreadsheet, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SlidersHorizontal, Sun } from 'lucide-react';
 import { AiAssistantDrawer, type AssistantMode } from './components/AiAssistantDrawer';
 import { ApexCodeEditor } from './components/ApexCodeEditor';
 import { BottomDiagnosticsPanel, type BottomTab } from './components/BottomDiagnosticsPanel';
 import { BulkificationCheckerView } from './components/BulkificationCheckerView';
+import { CsvReportModal } from './components/CsvReportModal';
 import { DocsSearchView } from './components/DocsSearchView';
+import { LinterRuleBuilderView } from './components/LinterRuleBuilderView';
 import { NewFileModal } from './components/NewFileModal';
 import { SoqlAnalyzerView } from './components/SoqlAnalyzerView';
 import { TestSuiteView } from './components/TestSuiteView';
@@ -16,6 +19,13 @@ import { formatApexCode, getSfdxPath } from './lib/apexFormatter';
 import { SEED_APEX_FILES } from './lib/apexSeeds';
 import { runApexTestSuite } from './lib/apexTestEngine';
 import { checkWorkspaceBulkification } from './lib/bulkificationChecker';
+import { buildWorkspaceMetricsCsv, triggerCsvDownload } from './lib/csvReport';
+import {
+  CUSTOM_RULES_STORAGE_KEY,
+  DEFAULT_CUSTOM_AST_RULES,
+  evaluateCustomAstRulesOnFile,
+  loadSavedCustomAstRules,
+} from './lib/customLinterRules';
 import type {
   AiGeneratedTestsResponse,
   AiSuggestionResponse,
@@ -23,6 +33,8 @@ import type {
   ApexFile,
   ApexTestRunResult,
   BulkificationFinding,
+  CustomAstRule,
+  TestExecutionProgress,
 } from './lib/apexTypes';
 
 const STORAGE_FILES_KEY = 'apexforge_files_v1';
@@ -78,9 +90,20 @@ export default function App() {
 
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [isNewFileModalOpen, setIsNewFileModalOpen] = useState(false);
+  const [isCsvReportModalOpen, setIsCsvReportModalOpen] = useState(false);
+  const [customAstRules, setCustomAstRules] = useState<CustomAstRule[]>(loadSavedCustomAstRules);
 
   // Test execution state
-  const [isRunningTests, setIsRunningTests] = useState(false);
+  const runnerTimersRef = useRef<number[]>([]);
+  const [executionProgress, setExecutionProgress] = useState<TestExecutionProgress>({
+    isRunning: false,
+    mode: 'all',
+    totalClasses: 0,
+    completedClasses: 0,
+    currentClassName: null,
+    runningTestFileIds: [],
+    lastRunSeq: 0,
+  });
   const [testResults, setTestResults] = useState<ApexTestRunResult[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_TESTS_KEY);
@@ -148,14 +171,44 @@ export default function App() {
     }
   }, [testResults]);
 
-  // Real-time static diagnostics for all files
+  // Persist custom AST linter rules
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_RULES_STORAGE_KEY, JSON.stringify(customAstRules));
+    } catch {
+      // Ignore
+    }
+  }, [customAstRules]);
+
+  const clearRunnerTimers = () => {
+    for (const id of runnerTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    runnerTimersRef.current = [];
+  };
+
+  useEffect(() => {
+    return () => {
+      clearRunnerTimers();
+    };
+  }, []);
+
+  // Real-time static + custom AST diagnostics for all files
   const diagnosticsByFile = useMemo(() => {
     const map: Record<string, ApexDiagnostic[]> = {};
     for (const f of files) {
-      map[f.id] = analyzeApexFile(f);
+      map[f.id] = [
+        ...analyzeApexFile(f),
+        ...evaluateCustomAstRulesOnFile(f, customAstRules),
+      ];
     }
     return map;
-  }, [files]);
+  }, [files, customAstRules]);
+
+  const enabledCustomRuleCount = useMemo(
+    () => customAstRules.filter((r) => r.enabled).length,
+    [customAstRules]
+  );
 
   const activeDiagnostics = diagnosticsByFile[activeFile.id] || [];
   const activeSymbols = useMemo(() => extractApexSymbols(activeFile), [activeFile]);
@@ -185,22 +238,89 @@ export default function App() {
   };
 
   const handleRunAllTests = () => {
-    setIsRunningTests(true);
+    if (executionProgress.isRunning) return;
     const testFiles = files.filter((f) => f.kind === 'test');
-    const results = testFiles.map((tf) => runApexTestSuite(tf, files));
-    setTestResults(results);
+    if (testFiles.length === 0) return;
+
+    clearRunnerTimers();
     setBottomTab('tests');
-    setIsRunningTests(false);
+    setExecutionProgress((prev) => ({
+      isRunning: true,
+      mode: 'all',
+      totalClasses: testFiles.length,
+      completedClasses: 0,
+      currentClassName: testFiles[0].name,
+      runningTestFileIds: testFiles.map((tf) => tf.id),
+      lastRunSeq: prev.lastRunSeq,
+    }));
+
+    const workspaceSnapshot = files;
+    const accumulated: ApexTestRunResult[] = [];
+    const stepMs = 190;
+
+    testFiles.forEach((tf, idx) => {
+      const timerId = window.setTimeout(() => {
+        const result = runApexTestSuite(tf, workspaceSnapshot);
+        accumulated.push(result);
+        const remainingIds = testFiles.slice(idx + 1).map((nextTf) => nextTf.id);
+        const isFinal = idx === testFiles.length - 1;
+
+        setTestResults((prev) => {
+          const completedIds = new Set(accumulated.map((r) => r.testFileId));
+          const untouched = prev.filter((r) => !completedIds.has(r.testFileId));
+          return [...accumulated, ...untouched];
+        });
+
+        setExecutionProgress((prev) => ({
+          isRunning: !isFinal,
+          mode: 'all',
+          totalClasses: testFiles.length,
+          completedClasses: idx + 1,
+          currentClassName: isFinal ? null : testFiles[idx + 1].name,
+          runningTestFileIds: remainingIds,
+          lastRunSeq: isFinal ? prev.lastRunSeq + 1 : prev.lastRunSeq,
+        }));
+      }, (idx + 1) * stepMs);
+
+      runnerTimersRef.current.push(timerId);
+    });
   };
 
   const handleRunSingleTest = (testFileId: string) => {
+    if (executionProgress.isRunning) return;
     const tf = files.find((f) => f.id === testFileId);
     if (!tf) return;
-    const singleResult = runApexTestSuite(tf, files);
-    setTestResults((prev) => {
-      const others = prev.filter((r) => r.testFileId !== testFileId);
-      return [singleResult, ...others];
-    });
+
+    clearRunnerTimers();
+    setExecutionProgress((prev) => ({
+      isRunning: true,
+      mode: 'single',
+      totalClasses: 1,
+      completedClasses: 0,
+      currentClassName: tf.name,
+      runningTestFileIds: [tf.id],
+      lastRunSeq: prev.lastRunSeq,
+    }));
+
+    const workspaceSnapshot = files;
+    const timerId = window.setTimeout(() => {
+      const singleResult = runApexTestSuite(tf, workspaceSnapshot);
+      setTestResults((prev) => {
+        const others = prev.filter((r) => r.testFileId !== testFileId);
+        return [singleResult, ...others];
+      });
+      setExecutionProgress((prev) => ({
+        isRunning: false,
+        mode: 'single',
+        totalClasses: 1,
+        completedClasses: 1,
+        currentClassName: null,
+        runningTestFileIds: [],
+        lastRunSeq: prev.lastRunSeq + 1,
+      }));
+    }, 240);
+
+    runnerTimersRef.current.push(timerId);
   };
 
   const handleRequestSuggestion = async (
@@ -374,6 +494,56 @@ export default function App() {
     handleRequestSuggestion(prompt, 'bulkify', targetFile);
   };
 
+  const handleSaveStubAndRun = (stubFile: ApexFile, optionalTargetFile?: ApexFile) => {
+    let nextFiles = [...files];
+    if (optionalTargetFile) {
+      const existingTargetIdx = nextFiles.findIndex(
+        (f) => f.name.toLowerCase() === optionalTargetFile.name.toLowerCase()
+      );
+      if (existingTargetIdx === -1) {
+        nextFiles.push(optionalTargetFile);
+      }
+    }
+
+    const existingStub = nextFiles.find(
+      (f) => f.name.toLowerCase() === stubFile.name.toLowerCase()
+    );
+    let savedStub: ApexFile;
+    if (existingStub) {
+      savedStub = {
+        ...existingStub,
+        code: stubFile.code,
+        targetFileId: stubFile.targetFileId || existingStub.targetFileId,
+        updatedAt: new Date().toISOString(),
+      };
+      nextFiles = nextFiles.map((f) => (f.id === existingStub.id ? savedStub : f));
+    } else {
+      savedStub = stubFile;
+      nextFiles = [...nextFiles, savedStub];
+    }
+
+    setFiles(nextFiles);
+    const runResult = runApexTestSuite(savedStub, nextFiles);
+    setTestResults((prev) => [
+      runResult,
+      ...prev.filter((r) => r.testFileId !== savedStub.id),
+    ]);
+    setExecutionProgress((prev) => ({
+      ...prev,
+      isRunning: false,
+      lastRunSeq: prev.lastRunSeq + 1,
+    }));
+    setBottomTab('tests');
+    return savedStub.id;
+  };
+
+  const handleEnhanceStubWithAi = async (targetFile: ApexFile, focusPrompt: string) => {
+    const data = await handleRequestGenerateTests(focusPrompt, targetFile);
+    if (data) {
+      handleApplyGeneratedTests(data, targetFile);
+    }
+  };
+
   const handleCreateFile = (newFile: ApexFile) => {
     setFiles((prev) => [...prev, newFile]);
     setActiveFileId(newFile.id);
@@ -391,6 +561,16 @@ export default function App() {
   };
 
   const handleResetWorkspace = () => {
+    clearRunnerTimers();
+    setExecutionProgress({
+      isRunning: false,
+      mode: 'all',
+      totalClasses: 0,
+      completedClasses: 0,
+      currentClassName: null,
+      runningTestFileIds: [],
+      lastRunSeq: 0,
+    });
     setFiles(SEED_APEX_FILES);
     setActiveFileId(SEED_APEX_FILES[0].id);
     setPendingEditorSuggestion(null);
@@ -405,25 +585,27 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 lg:overflow-hidden">
-      <TopBar
-        activeSection={activeSection}
-        onNavigate={setActiveSection}
-        onRunAllTests={handleRunAllTests}
-        isRunningTests={isRunningTests}
-      />
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 lg:overflow-hidden">
+        <TopBar
+          activeSection={activeSection}
+          onNavigate={setActiveSection}
+          onRunAllTests={handleRunAllTests}
+          isRunningTests={executionProgress.isRunning}
+        />
 
       {/* Secondary Workspace Toolbar (below Top Bar Contract) */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {/* Mobile Section Switcher */}
-          <div className="flex md:hidden items-center gap-1 mr-2 overflow-x-auto">
+          <div className="flex md:hidden items-center gap-1 mr-2 overflow-x-auto max-w-full">
             {(
               [
                 ['workbench', 'Workbench'],
                 ['tests', 'Tests'],
                 ['soql', 'SOQL'],
                 ['bulkify', 'Bulkify'],
+                ['rules', 'Rules'],
                 ['docs', 'Docs'],
                 ['vscode', 'VS Code'],
               ] as Array<[AppSection, string]>
@@ -464,6 +646,34 @@ export default function App() {
             <span className="tabular-nums">
               Bulkification Check ({workspaceBulkification.totalFindings})
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveSection((prev) => (prev === 'rules' ? 'workbench' : 'rules'))
+            }
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              activeSection === 'rules'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="tabular-nums">
+              Custom Rules ({enabledCustomRuleCount})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsCsvReportModalOpen(true)}
+            aria-label="Open CSV metrics and coverage report"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded transition-colors whitespace-nowrap"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">CSV Report</span>
+            <span className="md:hidden">CSV</span>
           </button>
 
           <button
@@ -576,6 +786,7 @@ export default function App() {
               activeFile={activeFile}
               diagnostics={activeDiagnostics}
               latestTestResults={testResults}
+              executionProgress={executionProgress}
               workspaceBulkification={workspaceBulkification}
               onJumpToLine={(line) => setActiveLine(line)}
               onJumpToFileLine={(fileId, line) => {
@@ -584,6 +795,7 @@ export default function App() {
                 setPendingEditorSuggestion(null);
               }}
               onOpenFullBulkificationView={() => setActiveSection('bulkify')}
+              onOpenCustomRules={() => setActiveSection('rules')}
               onBulkifyFinding={(finding: BulkificationFinding) => {
                 setActiveLine(finding.line);
                 handleBulkifyFileWithAi(
@@ -612,6 +824,7 @@ export default function App() {
             onRequestGenerateTests={(focus) => handleRequestGenerateTests(focus)}
             onApplySuggestionToEditor={handleApplySuggestion}
             onApplyGeneratedTests={() => handleApplyGeneratedTests()}
+            onSaveDirectStub={(stubFile) => handleSaveStubAndRun(stubFile)}
           />
         </div>
       )}
@@ -620,6 +833,7 @@ export default function App() {
         <TestSuiteView
           files={files}
           testResults={testResults}
+          executionProgress={executionProgress}
           isGeneratingTests={aiLoading}
           onRunSingleTest={handleRunSingleTest}
           onRunAllTests={handleRunAllTests}
@@ -628,6 +842,13 @@ export default function App() {
             setActiveSection('workbench');
           }}
           onGenerateTestsForTarget={handleGenerateTestsFromSuiteView}
+          onSaveStubAndRun={handleSaveStubAndRun}
+          onEnhanceStubWithAi={handleEnhanceStubWithAi}
+          onExportCsvReport={() => {
+            const csv = buildWorkspaceMetricsCsv(files, diagnosticsByFile, testResults);
+            const stamp = new Date().toISOString().slice(0, 10);
+            triggerCsvDownload(`apexforge-workspace-metrics-${stamp}.csv`, csv);
+          }}
         />
       )}
 
@@ -653,6 +874,57 @@ export default function App() {
             setPendingEditorSuggestion(null);
           }}
           onBulkifyFileWithAi={handleBulkifyFileWithAi}
+          onSaveChunkingFiles={(utilityFile, testFile) => {
+            let nextFiles = [...files];
+            const upsertFile = (incoming: ApexFile) => {
+              const idx = nextFiles.findIndex(
+                (f) => f.name.toLowerCase() === incoming.name.toLowerCase()
+              );
+              if (idx >= 0) {
+                const updated: ApexFile = {
+                  ...nextFiles[idx],
+                  code: incoming.code,
+                  targetFileId: incoming.targetFileId ?? nextFiles[idx].targetFileId,
+                  updatedAt: incoming.updatedAt,
+                };
+                nextFiles[idx] = updated;
+                return updated;
+              }
+              nextFiles.push(incoming);
+              return incoming;
+            };
+
+            const savedUtility = upsertFile(utilityFile);
+            const savedTest = testFile
+              ? upsertFile({ ...testFile, targetFileId: savedUtility.id })
+              : undefined;
+
+            setFiles(nextFiles);
+            setActiveFileId(savedUtility.id);
+            if (savedTest) {
+              const runResult = runApexTestSuite(savedTest, nextFiles);
+              setTestResults((prev) => [
+                runResult,
+                ...prev.filter((r) => r.testFileId !== savedTest.id),
+              ]);
+            }
+          }}
+        />
+      )}
+
+      {activeSection === 'rules' && (
+        <LinterRuleBuilderView
+          files={files}
+          rules={customAstRules}
+          onChangeRules={setCustomAstRules}
+          onResetRules={() => setCustomAstRules(DEFAULT_CUSTOM_AST_RULES)}
+          onJumpToSource={(fileId, line) => {
+            setActiveFileId(fileId);
+            setActiveLine(line);
+            setActiveSection('workbench');
+            setBottomTab('problems');
+            setPendingEditorSuggestion(null);
+          }}
         />
       )}
 
@@ -673,6 +945,15 @@ export default function App() {
         onClose={() => setIsNewFileModalOpen(false)}
         onCreate={handleCreateFile}
       />
-    </div>
+
+      <CsvReportModal
+        isOpen={isCsvReportModalOpen}
+        files={files}
+        diagnosticsByFile={diagnosticsByFile}
+        testResults={testResults}
+        onClose={() => setIsCsvReportModalOpen(false)}
+      />
+      </div>
+    </MotionConfig>
   );
 }

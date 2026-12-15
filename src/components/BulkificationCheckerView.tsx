@@ -8,6 +8,7 @@ import {
   Layers,
   Sparkles,
 } from 'lucide-react';
+import { DmlChunkingUtilityPanel } from './DmlChunkingUtilityPanel';
 import { checkFileBulkification } from '../lib/bulkificationChecker';
 import type {
   ApexFile,
@@ -22,9 +23,11 @@ interface BulkificationCheckerViewProps {
   summary: WorkspaceBulkificationSummary;
   onJumpToSource: (fileId: string, line: number) => void;
   onBulkifyFileWithAi: (fileId: string, detailPrompt?: string) => void;
+  onSaveChunkingFiles: (utilityFile: ApexFile, testFile?: ApexFile) => void;
 }
 
 type CategoryFilter = 'all' | BulkificationCategory;
+type BulkCheckerTab = 'audit' | 'chunker';
 
 const SANDBOX_PRESETS: Array<{ label: string; code: string }> = [
   {
@@ -94,7 +97,9 @@ export function BulkificationCheckerView({
   summary,
   onJumpToSource,
   onBulkifyFileWithAi,
+  onSaveChunkingFiles,
 }: BulkificationCheckerViewProps) {
+  const [activeTab, setActiveTab] = useState<BulkCheckerTab>('audit');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [selectedFileId, setSelectedFileId] = useState<string>('all');
   const [sandboxCode, setSandboxCode] = useState<string>(SANDBOX_PRESETS[0].code);
@@ -139,14 +144,53 @@ export function BulkificationCheckerView({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-100">
-              Bulkification Pattern Checker
+              Bulkification &amp; Large-Volume DML
             </h1>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-              Detect DML statements inside loops, SOQL in loops, Trigger.new[0] indexing, nested
-              O(N × M) collection loops, and non-bulkified helper signatures across all workspace Apex files.
+              Detect loop DML/SOQL patterns across workspace Apex files or generate governor-safe batch chunking utilities for high-volume DML operations.
             </p>
           </div>
         </div>
+
+        {/* Sub-view Switcher */}
+        <div
+          role="tablist"
+          aria-label="Bulkification tools"
+          className="border-b border-slate-200 dark:border-slate-800 flex items-center gap-6 overflow-x-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'audit'}
+            onClick={() => setActiveTab('audit')}
+            className={`pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'audit'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Pattern Audit ({summary.totalFindings})
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'chunker'}
+            onClick={() => setActiveTab('chunker')}
+            className={`pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'chunker'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            DML Batch Chunking Utility
+          </button>
+        </div>
+
+        {activeTab === 'chunker' ? (
+          <DmlChunkingUtilityPanel onSaveGeneratedFiles={onSaveChunkingFiles} />
+        ) : (
+          <div className="space-y-6">
 
         {/* Workspace Summary Metrics */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -557,6 +601,8 @@ export function BulkificationCheckerView({
             </div>
           </div>
         </div>
+          </div>
+        )}
       </div>
     </main>
   );

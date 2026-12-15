@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import { FileSpreadsheet, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SlidersHorizontal, Sun } from 'lucide-react';
+import { FileSpreadsheet, GitBranch, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SlidersHorizontal, Sun } from 'lucide-react';
 import { AiAssistantDrawer, type AssistantMode } from './components/AiAssistantDrawer';
 import { ApexCodeEditor } from './components/ApexCodeEditor';
 import { BottomDiagnosticsPanel, type BottomTab } from './components/BottomDiagnosticsPanel';
@@ -9,9 +9,12 @@ import { CsvReportModal } from './components/CsvReportModal';
 import { DocsSearchView } from './components/DocsSearchView';
 import { LinterRuleBuilderView } from './components/LinterRuleBuilderView';
 import { NewFileModal } from './components/NewFileModal';
+import { SalesforceSetupModal } from './components/SalesforceSetupModal';
 import { SoqlAnalyzerView } from './components/SoqlAnalyzerView';
+import { StatusBarProblemBadge } from './components/StatusBarProblemBadge';
 import { TestSuiteView } from './components/TestSuiteView';
 import { TopBar, type AppSection } from './components/TopBar';
+import { TriggerExecutionOrderView } from './components/TriggerExecutionOrderView';
 import { VsCodeSetupView } from './components/VsCodeSetupView';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { analyzeApexFile, extractApexSymbols } from './lib/apexAnalyzer';
@@ -26,6 +29,25 @@ import {
   evaluateCustomAstRulesOnFile,
   loadSavedCustomAstRules,
 } from './lib/customLinterRules';
+import { summarizeStatusBarProblemCounts } from './lib/diagnosticsSignals';
+import {
+  applyPullToWorkspace,
+  applyPushToSyncState,
+  computeWorkspaceSyncSummary,
+  createInitialSfdxSyncState,
+  loadSavedSfdxSyncState,
+  reconcileLiveRemoteFiles,
+  SCRATCH_ORG_PROFILES,
+  SFDX_SYNC_STORAGE_KEY,
+} from './lib/sfdxSync';
+import {
+  isTrustedOAuthOrigin,
+  type SalesforceConnectionStatus,
+  type SalesforceDeployResponse,
+  type SalesforceEnvironment,
+  type SalesforceRemoteFileEntry,
+} from './lib/salesforceOAuth';
+import { TRIGGER_RECURSION_SAMPLE_FILES } from './lib/triggerOrderAnalyzer';
 import type {
   AiGeneratedTestsResponse,
   AiSuggestionResponse,
@@ -34,6 +56,7 @@ import type {
   ApexTestRunResult,
   BulkificationFinding,
   CustomAstRule,
+  SfdxSyncState,
   TestExecutionProgress,
 } from './lib/apexTypes';
 
@@ -92,6 +115,23 @@ export default function App() {
   const [isNewFileModalOpen, setIsNewFileModalOpen] = useState(false);
   const [isCsvReportModalOpen, setIsCsvReportModalOpen] = useState(false);
   const [customAstRules, setCustomAstRules] = useState<CustomAstRule[]>(loadSavedCustomAstRules);
+  const [sfdxSyncState, setSfdxSyncState] = useState<SfdxSyncState>(() =>
+    loadSavedSfdxSyncState(SEED_APEX_FILES)
+  );
+  const [sfdxSyncOperation, setSfdxSyncOperation] = useState<
+    'idle' | 'pushing' | 'pulling' | 'checking'
+  >('idle');
+  const sfdxSyncTimerRef = useRef<number | null>(null);
+
+  // Live Salesforce OAuth state (Sandbox / Production / Custom My Domain)
+  const [sfLiveStatus, setSfLiveStatus] = useState<SalesforceConnectionStatus | null>(null);
+  const [sfAuthLoading, setSfAuthLoading] = useState(false);
+  const [sfAuthError, setSfAuthError] = useState<string | null>(null);
+  const [sfSelectedEnv, setSfSelectedEnv] = useState<SalesforceEnvironment>('sandbox');
+  const [sfCustomDomain, setSfCustomDomain] = useState('');
+  const [isSfSetupModalOpen, setIsSfSetupModalOpen] = useState(false);
+  const sfPopupRef = useRef<Window | null>(null);
+  const sfPollTimerRef = useRef<number | null>(null);
 
   // Test execution state
   const runnerTimersRef = useRef<number[]>([]);
@@ -180,6 +220,15 @@ export default function App() {
     }
   }, [customAstRules]);
 
+  // Persist SFDX scratch org sync state
+  useEffect(() => {
+    try {
+      localStorage.setItem(SFDX_SYNC_STORAGE_KEY, JSON.stringify(sfdxSyncState));
+    } catch {
+      // Ignore
+    }
+  }, [sfdxSyncState]);
+
   const clearRunnerTimers = () => {
     for (const id of runnerTimersRef.current) {
       window.clearTimeout(id);
@@ -190,7 +239,113 @@ export default function App() {
   useEffect(() => {
     return () => {
       clearRunnerTimers();
+      if (sfdxSyncTimerRef.current !== null) {
+        window.clearTimeout(sfdxSyncTimerRef.current);
+      }
+      if (sfPollTimerRef.current !== null) {
+        window.clearInterval(sfPollTimerRef.current);
+      }
     };
+  }, []);
+
+  const refreshLiveMetadataDiff = async (
+    statusOverride?: SalesforceConnectionStatus,
+    filesOverride?: ApexFile[]
+  ) => {
+    const activeFiles = filesOverride || files;
+    const res = await fetch('/api/salesforce/metadata', { credentials: 'include' });
+    const data = (await res.json()) as {
+      files?: SalesforceRemoteFileEntry[];
+      instanceUrl?: string;
+      orgId?: string;
+      orgName?: string;
+      username?: string;
+      error?: string;
+    };
+    if (!res.ok || !data.files) {
+      throw new Error(data.error || 'Failed to retrieve Apex metadata from live Salesforce org.');
+    }
+    const alias =
+      data.username || statusOverride?.username || data.orgName || statusOverride?.orgName || 'Live Org';
+    const instanceUrl = data.instanceUrl || statusOverride?.instanceUrl || '';
+    const { nextSyncState } = reconcileLiveRemoteFiles(activeFiles, sfdxSyncState, data.files, {
+      alias,
+      orgId: data.orgId || statusOverride?.orgId,
+      instanceUrl,
+    });
+    setSfdxSyncState(nextSyncState);
+    return { nextSyncState, remoteFiles: data.files };
+  };
+
+  const fetchSalesforceAuthStatus = async (): Promise<SalesforceConnectionStatus | null> => {
+    try {
+      const res = await fetch('/api/salesforce/auth/status', { credentials: 'include' });
+      if (!res.ok) return null;
+      const status = (await res.json()) as SalesforceConnectionStatus;
+      setSfLiveStatus(status);
+      if (status.connected) {
+        setSfdxSyncState((prev) => ({
+          ...prev,
+          scratchOrgAlias: status.username || status.orgName || prev.scratchOrgAlias,
+          scratchOrgId: status.orgId || prev.scratchOrgId,
+          instanceUrl: status.instanceUrl || prev.instanceUrl,
+          apiVersion: status.apiVersion || prev.apiVersion,
+          lastActionSummary: `Connected live to ${status.env === 'production' ? 'Production' : status.env === 'custom' ? 'Custom Org' : 'Sandbox'} (${status.username || status.instanceUrl})`,
+        }));
+      }
+      return status;
+    } catch {
+      return null;
+    }
+  };
+
+  useEffect(() => {
+    void fetchSalesforceAuthStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const stopPoll = () => {
+      if (sfPollTimerRef.current !== null) {
+        window.clearInterval(sfPollTimerRef.current);
+        sfPollTimerRef.current = null;
+      }
+    };
+
+    const handleOAuthMessage = (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!sfPopupRef.current || event.source !== sfPopupRef.current) return;
+
+      if (event.data?.type === 'OAUTH_AUTH_SUCCESS') {
+        stopPoll();
+        sfPopupRef.current = null;
+        setSfAuthLoading(false);
+        setSfAuthError(null);
+        setIsSfSetupModalOpen(false);
+        void fetchSalesforceAuthStatus().then((st) => {
+          if (st?.connected) {
+            void refreshLiveMetadataDiff(st).catch((err) => {
+              setSfAuthError(err instanceof Error ? err.message : 'Initial metadata scan failed.');
+            });
+          }
+        });
+      } else if (event.data?.type === 'OAUTH_AUTH_ERROR') {
+        stopPoll();
+        sfPopupRef.current = null;
+        setSfAuthLoading(false);
+        setSfAuthError(
+          typeof event.data?.error === 'string'
+            ? event.data.error
+            : 'Salesforce authentication failed.'
+        );
+      }
+    };
+
+    window.addEventListener('message', handleOAuthMessage);
+    return () => {
+      window.removeEventListener('message', handleOAuthMessage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Real-time static + custom AST diagnostics for all files
@@ -213,6 +368,14 @@ export default function App() {
   const activeDiagnostics = diagnosticsByFile[activeFile.id] || [];
   const activeSymbols = useMemo(() => extractApexSymbols(activeFile), [activeFile]);
   const workspaceBulkification = useMemo(() => checkWorkspaceBulkification(files), [files]);
+  const statusBarProblemCounts = useMemo(
+    () => summarizeStatusBarProblemCounts(diagnosticsByFile, activeFile.id),
+    [diagnosticsByFile, activeFile.id]
+  );
+  const sfdxSyncSummary = useMemo(
+    () => computeWorkspaceSyncSummary(files, sfdxSyncState, sfdxSyncOperation),
+    [files, sfdxSyncState, sfdxSyncOperation]
+  );
 
   // Line coverage for the currently viewed source file from latest test results
   const activeCoverage = useMemo(() => {
@@ -560,8 +723,308 @@ export default function App() {
     }
   };
 
+  const handleSaveSfCredentials = async (
+    clientId: string,
+    clientSecret: string
+  ): Promise<boolean> => {
+    const res = await fetch('/api/salesforce/auth/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ clientId, clientSecret }),
+    });
+    const data = (await res.json()) as Partial<SalesforceConnectionStatus> & { error?: string };
+    if (!res.ok) {
+      throw new Error(data.error || 'Failed to save Connected App credentials.');
+    }
+    setSfAuthError(null);
+    setSfLiveStatus((prev) => ({
+      connected: Boolean(prev?.connected),
+      env: prev?.env,
+      instanceUrl: prev?.instanceUrl,
+      username: prev?.username,
+      orgName: prev?.orgName,
+      orgId: prev?.orgId,
+      apiVersion: prev?.apiVersion,
+      configured: Boolean(data.configured),
+      configSource: data.configSource,
+      maskedClientId: data.maskedClientId,
+      callbackUrls: data.callbackUrls || prev?.callbackUrls,
+    }));
+    return true;
+  };
+
+  const handleClearSfCredentials = async (): Promise<void> => {
+    const res = await fetch('/api/salesforce/auth/config', {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const data = (await res.json()) as Partial<SalesforceConnectionStatus>;
+      setSfLiveStatus((prev) => ({
+        connected: Boolean(prev?.connected),
+        env: prev?.env,
+        instanceUrl: prev?.instanceUrl,
+        username: prev?.username,
+        orgName: prev?.orgName,
+        orgId: prev?.orgId,
+        apiVersion: prev?.apiVersion,
+        configured: Boolean(data.configured),
+        configSource: data.configSource,
+        maskedClientId: data.maskedClientId,
+        callbackUrls: data.callbackUrls || prev?.callbackUrls,
+      }));
+    }
+  };
+
+  const handleConnectSfLive = async () => {
+    setSfAuthError(null);
+    if (!sfLiveStatus?.configured) {
+      setIsSfSetupModalOpen(true);
+      return;
+    }
+    if (sfSelectedEnv === 'custom' && !sfCustomDomain.trim()) {
+      setSfAuthError('Enter your Salesforce My Domain hostname (e.g. acme--qa.sandbox.my.salesforce.com).');
+      return;
+    }
+    setSfAuthLoading(true);
+
+    try {
+      const qs = new URLSearchParams({ env: sfSelectedEnv });
+      if (sfSelectedEnv === 'custom') {
+        qs.set('customDomain', sfCustomDomain.trim());
+      }
+      const res = await fetch(`/api/salesforce/auth/url?${qs.toString()}`, {
+        credentials: 'include',
+      });
+      const data = (await res.json()) as { url?: string; error?: string; needsSetup?: boolean };
+      if (!res.ok || !data.url) {
+        setSfAuthLoading(false);
+        setSfAuthError(data.error || 'Unable to initiate Salesforce OAuth.');
+        if (data.needsSetup) {
+          setIsSfSetupModalOpen(true);
+        }
+        return;
+      }
+
+      const popup = window.open(data.url, 'sf_oauth_popup', 'width=620,height=720');
+      if (!popup) {
+        setSfAuthLoading(false);
+        setSfAuthError('Popup blocked by browser. Allow popups to sign in to Salesforce.');
+        return;
+      }
+
+      sfPopupRef.current = popup;
+      if (sfPollTimerRef.current !== null) {
+        window.clearInterval(sfPollTimerRef.current);
+      }
+      sfPollTimerRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        if (sfPollTimerRef.current !== null) {
+          window.clearInterval(sfPollTimerRef.current);
+          sfPollTimerRef.current = null;
+        }
+        sfPopupRef.current = null;
+        setSfAuthLoading(false);
+
+        const st = await fetchSalesforceAuthStatus();
+        if (st?.connected) {
+          void refreshLiveMetadataDiff(st).catch(() => undefined);
+        }
+      }, 500);
+    } catch (err) {
+      setSfAuthLoading(false);
+      setSfAuthError(err instanceof Error ? err.message : 'Failed to connect to Salesforce.');
+    }
+  };
+
+  const handleDisconnectSfLive = async () => {
+    setSfAuthError(null);
+    try {
+      await fetch('/api/salesforce/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
+    } catch {
+      // Clear client state even if revoke call fails
+    }
+    const configured = sfLiveStatus?.configured ?? false;
+    setSfLiveStatus({
+      configured,
+      connected: false,
+      callbackUrls: sfLiveStatus?.callbackUrls,
+    });
+    setSfdxSyncState((prev) => ({
+      ...createInitialSfdxSyncState(files),
+      lastActionSummary: 'Disconnected from live Salesforce org · Switched to local scratch tracking',
+    }));
+  };
+
+  const handleSfdxPush = async () => {
+    if (sfdxSyncOperation !== 'idle') return;
+    if (sfLiveStatus?.connected) {
+      const filesToDeploy = [...sfdxSyncSummary.conflictItems, ...sfdxSyncSummary.pushItems]
+        .map((item) => files.find((f) => f.id === item.fileId))
+        .filter((f): f is ApexFile => Boolean(f));
+      if (filesToDeploy.length === 0) return;
+
+      setSfdxSyncOperation('pushing');
+      setSfAuthError(null);
+      try {
+        const res = await fetch('/api/salesforce/deploy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            files: filesToDeploy.map((f) => ({ name: f.name, kind: f.kind, code: f.code })),
+          }),
+        });
+        const data = (await res.json()) as SalesforceDeployResponse & { error?: string };
+        if (!res.ok) {
+          throw new Error(data.error || 'Salesforce Tooling API deploy request failed.');
+        }
+
+        if (data.success) {
+          setSfdxSyncState((prev) => ({
+            ...applyPushToSyncState(files, prev),
+            lastActionSummary: `Deployed ${data.deployedCount} Apex file${data.deployedCount === 1 ? '' : 's'} live to ${prev.scratchOrgAlias}`,
+          }));
+        } else {
+          const errDetail =
+            data.compilerErrors[0]
+              ? `${data.compilerErrors[0].fileName}:${data.compilerErrors[0].line} ${data.compilerErrors[0].problem}`
+              : data.errorMessage || 'Deployment rejected by Salesforce compiler.';
+          setSfAuthError(errDetail);
+          setSfdxSyncState((prev) => ({
+            ...prev,
+            lastActionSummary: `Deploy failed: ${errDetail}`,
+          }));
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Live Salesforce deploy failed.';
+        setSfAuthError(msg);
+      } finally {
+        setSfdxSyncOperation('idle');
+      }
+      return;
+    }
+
+    setSfdxSyncOperation('pushing');
+    if (sfdxSyncTimerRef.current !== null) {
+      window.clearTimeout(sfdxSyncTimerRef.current);
+    }
+    const filesSnapshot = files;
+    sfdxSyncTimerRef.current = window.setTimeout(() => {
+      setSfdxSyncState((prev) => applyPushToSyncState(filesSnapshot, prev));
+      setSfdxSyncOperation('idle');
+      sfdxSyncTimerRef.current = null;
+    }, 380);
+  };
+
+  const handleSfdxPull = async () => {
+    if (sfdxSyncOperation !== 'idle') return;
+    if (sfLiveStatus?.connected) {
+      setSfdxSyncOperation('pulling');
+      setSfAuthError(null);
+      try {
+        const { nextSyncState } = await refreshLiveMetadataDiff(sfLiveStatus, files);
+        const { nextFiles, nextSyncState: appliedState, pulledCount } = applyPullToWorkspace(
+          files,
+          nextSyncState
+        );
+        setFiles(nextFiles);
+        setSfdxSyncState({
+          ...appliedState,
+          lastActionSummary:
+            pulledCount > 0
+              ? `Retrieved ${pulledCount} Apex file${pulledCount === 1 ? '' : 's'} from ${appliedState.scratchOrgAlias}`
+              : `Live org ${appliedState.scratchOrgAlias} has no newer Apex changes`,
+        });
+      } catch (err) {
+        setSfAuthError(err instanceof Error ? err.message : 'Live Salesforce retrieve failed.');
+      } finally {
+        setSfdxSyncOperation('idle');
+      }
+      return;
+    }
+
+    setSfdxSyncOperation('pulling');
+    if (sfdxSyncTimerRef.current !== null) {
+      window.clearTimeout(sfdxSyncTimerRef.current);
+    }
+    const filesSnapshot = files;
+    const syncSnapshot = sfdxSyncState;
+    sfdxSyncTimerRef.current = window.setTimeout(() => {
+      const { nextFiles, nextSyncState } = applyPullToWorkspace(filesSnapshot, syncSnapshot);
+      setFiles(nextFiles);
+      setSfdxSyncState(nextSyncState);
+      setSfdxSyncOperation('idle');
+      sfdxSyncTimerRef.current = null;
+    }, 380);
+  };
+
+  const handleSfdxCheckStatus = async () => {
+    if (sfdxSyncOperation !== 'idle') return;
+    if (sfLiveStatus?.connected) {
+      setSfdxSyncOperation('checking');
+      setSfAuthError(null);
+      try {
+        await refreshLiveMetadataDiff(sfLiveStatus, files);
+      } catch (err) {
+        setSfAuthError(err instanceof Error ? err.message : 'Live metadata diff check failed.');
+      } finally {
+        setSfdxSyncOperation('idle');
+      }
+      return;
+    }
+
+    setSfdxSyncOperation('checking');
+    if (sfdxSyncTimerRef.current !== null) {
+      window.clearTimeout(sfdxSyncTimerRef.current);
+    }
+    const filesSnapshot = files;
+    sfdxSyncTimerRef.current = window.setTimeout(() => {
+      const nowIso = new Date().toISOString();
+      setSfdxSyncState((prev) => {
+        const checkSummary = computeWorkspaceSyncSummary(filesSnapshot, prev);
+        const totalOutOfSync =
+          checkSummary.pushItems.length +
+          checkSummary.pullItems.length +
+          checkSummary.conflictItems.length;
+        return {
+          ...prev,
+          lastCheckedAt: nowIso,
+          lastActionSummary:
+            totalOutOfSync === 0
+              ? `Source tracking clean · ${checkSummary.syncedCount} files in sync with ${prev.scratchOrgAlias}`
+              : `${checkSummary.pushItems.length} push · ${checkSummary.pullItems.length} pull detected on ${prev.scratchOrgAlias}`,
+        };
+      });
+      setSfdxSyncOperation('idle');
+      sfdxSyncTimerRef.current = null;
+    }, 320);
+  };
+
+  const handleSelectScratchOrg = (alias: string) => {
+    const profile = SCRATCH_ORG_PROFILES.find((o) => o.alias === alias);
+    if (!profile) return;
+    setSfdxSyncState((prev) => ({
+      ...prev,
+      scratchOrgAlias: profile.alias,
+      scratchOrgId: profile.orgId,
+      instanceUrl: profile.instanceUrl,
+      expiresInDays: profile.expiresInDays,
+      lastActionSummary: `Target scratch org switched to ${profile.alias}`,
+    }));
+  };
+
   const handleResetWorkspace = () => {
     clearRunnerTimers();
+    if (sfdxSyncTimerRef.current !== null) {
+      window.clearTimeout(sfdxSyncTimerRef.current);
+      sfdxSyncTimerRef.current = null;
+    }
+    setSfdxSyncOperation('idle');
     setExecutionProgress({
       isRunning: false,
       mode: 'all',
@@ -573,6 +1036,7 @@ export default function App() {
     });
     setFiles(SEED_APEX_FILES);
     setActiveFileId(SEED_APEX_FILES[0].id);
+    setSfdxSyncState(createInitialSfdxSyncState(SEED_APEX_FILES));
     setPendingEditorSuggestion(null);
     setSuggestion(null);
     setGeneratedTests(null);
@@ -582,6 +1046,17 @@ export default function App() {
         runApexTestSuite(tf, SEED_APEX_FILES)
       )
     );
+  };
+
+  const handleLoadTriggerRecursionSample = () => {
+    setFiles((prev) => {
+      const existingNames = new Set(prev.map((f) => f.name.toLowerCase()));
+      const additions = TRIGGER_RECURSION_SAMPLE_FILES.filter(
+        (sample) => !existingNames.has(sample.name.toLowerCase())
+      );
+      if (additions.length === 0) return prev;
+      return [...prev, ...additions];
+    });
   };
 
   return (
@@ -595,7 +1070,7 @@ export default function App() {
         />
 
       {/* Secondary Workspace Toolbar (below Top Bar Contract) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
+      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           {/* Mobile Section Switcher */}
           <div className="flex md:hidden items-center gap-1 mr-2 overflow-x-auto max-w-full">
@@ -605,6 +1080,7 @@ export default function App() {
                 ['tests', 'Tests'],
                 ['soql', 'SOQL'],
                 ['bulkify', 'Bulkify'],
+                ['triggers', 'Triggers'],
                 ['rules', 'Rules'],
                 ['docs', 'Docs'],
                 ['vscode', 'VS Code'],
@@ -625,27 +1101,67 @@ export default function App() {
             ))}
           </div>
 
-          <span className="hidden sm:inline font-mono text-slate-600 dark:text-slate-400 truncate">
+          <span className="hidden sm:inline font-mono text-slate-600 dark:text-slate-400 truncate max-w-[180px] xl:max-w-[230px]">
             {getSfdxPath(activeFile)}
           </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveSection('workbench');
+              setBottomTab('problems');
+            }}
+            aria-label={`Workspace static analysis diagnostics: ${statusBarProblemCounts.workspaceErrors} errors, ${statusBarProblemCounts.workspaceWarnings} warnings`}
+            title={`Active file: ${statusBarProblemCounts.activeErrors}E / ${statusBarProblemCounts.activeWarnings}W · Workspace total: ${statusBarProblemCounts.workspaceErrors}E / ${statusBarProblemCounts.workspaceWarnings}W`}
+            className="inline-flex items-center gap-1.5 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-600 shrink-0"
+          >
+            <StatusBarProblemBadge
+              severity="error"
+              count={statusBarProblemCounts.workspaceErrors}
+            />
+            <StatusBarProblemBadge
+              severity="warning"
+              count={statusBarProblemCounts.workspaceWarnings}
+            />
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() =>
               setActiveSection((prev) => (prev === 'bulkify' ? 'workbench' : 'bulkify'))
             }
-            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               activeSection === 'bulkify'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
             }`}
           >
             <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="tabular-nums">
-              Bulkification Check ({workspaceBulkification.totalFindings})
-            </span>
+            <span>Bulkify Check</span>
+            <StatusBarProblemBadge
+              severity="warning"
+              count={workspaceBulkification.totalFindings}
+              compact
+              compactLabel={String(workspaceBulkification.totalFindings)}
+              fullLabel={String(workspaceBulkification.totalFindings)}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              setActiveSection((prev) => (prev === 'triggers' ? 'workbench' : 'triggers'))
+            }
+            className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              activeSection === 'triggers'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <GitBranch className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Trigger Order</span>
           </button>
 
           <button
@@ -653,7 +1169,7 @@ export default function App() {
             onClick={() =>
               setActiveSection((prev) => (prev === 'rules' ? 'workbench' : 'rules'))
             }
-            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               activeSection === 'rules'
                 ? 'bg-sky-600 text-white'
                 : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
@@ -723,6 +1239,29 @@ export default function App() {
               activeFileId={activeFile.id}
               diagnosticsByFile={diagnosticsByFile}
               symbols={activeSymbols}
+              sfdxSyncState={sfdxSyncState}
+              sfdxSyncSummary={sfdxSyncSummary}
+              sfdxSyncOperation={sfdxSyncOperation}
+              sfLiveStatus={sfLiveStatus}
+              sfAuthLoading={sfAuthLoading}
+              sfAuthError={sfAuthError}
+              sfSelectedEnv={sfSelectedEnv}
+              sfCustomDomain={sfCustomDomain}
+              onChangeSfEnv={(env) => {
+                setSfSelectedEnv(env);
+                setSfAuthError(null);
+              }}
+              onChangeSfCustomDomain={(val) => {
+                setSfCustomDomain(val);
+                setSfAuthError(null);
+              }}
+              onConnectSfLive={handleConnectSfLive}
+              onDisconnectSfLive={handleDisconnectSfLive}
+              onOpenSfSetup={() => setIsSfSetupModalOpen(true)}
+              onSfdxPush={handleSfdxPush}
+              onSfdxPull={handleSfdxPull}
+              onSfdxCheckStatus={handleSfdxCheckStatus}
+              onSelectScratchOrg={handleSelectScratchOrg}
               onSelectFile={(id) => {
                 setActiveFileId(id);
                 setActiveLine(null);
@@ -928,6 +1467,19 @@ export default function App() {
         />
       )}
 
+      {activeSection === 'triggers' && (
+        <TriggerExecutionOrderView
+          files={files}
+          onJumpToSource={(fileId, line) => {
+            setActiveFileId(fileId);
+            setActiveLine(line);
+            setActiveSection('workbench');
+            setPendingEditorSuggestion(null);
+          }}
+          onLoadRecursionSample={handleLoadTriggerRecursionSample}
+        />
+      )}
+
       {activeSection === 'docs' && <DocsSearchView activeFile={activeFile} />}
 
       {activeSection === 'vscode' && (
@@ -952,6 +1504,28 @@ export default function App() {
         diagnosticsByFile={diagnosticsByFile}
         testResults={testResults}
         onClose={() => setIsCsvReportModalOpen(false)}
+      />
+
+      <SalesforceSetupModal
+        isOpen={isSfSetupModalOpen}
+        liveStatus={sfLiveStatus}
+        selectedEnv={sfSelectedEnv}
+        customDomain={sfCustomDomain}
+        authLoading={sfAuthLoading}
+        authError={sfAuthError}
+        onChangeEnv={(env) => {
+          setSfSelectedEnv(env);
+          setSfAuthError(null);
+        }}
+        onChangeCustomDomain={(val) => {
+          setSfCustomDomain(val);
+          setSfAuthError(null);
+        }}
+        onSaveCredentials={handleSaveSfCredentials}
+        onClearCredentials={handleClearSfCredentials}
+        onConnectLive={handleConnectSfLive}
+        onDisconnectLive={handleDisconnectSfLive}
+        onClose={() => setIsSfSetupModalOpen(false)}
       />
       </div>
     </MotionConfig>

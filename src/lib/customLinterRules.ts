@@ -269,3 +269,105 @@ export function loadSavedCustomAstRules(): CustomAstRule[] {
   }
   return DEFAULT_CUSTOM_AST_RULES;
 }
+
+export function validateRuleDraft(
+  rule: Pick<CustomAstRule, 'ruleId' | 'name' | 'predicates'>
+): string[] {
+  const errors: string[] = [];
+  if (!rule.ruleId.trim()) {
+    errors.push('Rule Code cannot be empty.');
+  }
+  if (!rule.name.trim()) {
+    errors.push('Rule Title cannot be empty.');
+  }
+
+  rule.predicates.forEach((pred, index) => {
+    const idxLabel = `Condition ${index + 1} (${pred.field})`;
+    if (pred.operator === 'matches_regex') {
+      if (!pred.value.trim()) {
+        errors.push(`${idxLabel}: regular expression pattern cannot be empty.`);
+      } else {
+        try {
+          new RegExp(pred.value.trim(), 'i');
+        } catch {
+          errors.push(`${idxLabel}: invalid regular expression "${pred.value}".`);
+        }
+      }
+    } else if (pred.operator === 'gt' || pred.operator === 'lt') {
+      const n = Number(pred.value.trim());
+      if (!pred.value.trim() || !Number.isFinite(n)) {
+        errors.push(`${idxLabel}: numeric threshold required for "${pred.operator}" comparison.`);
+      }
+    }
+  });
+
+  return errors;
+}
+
+export function parseImportedPolicyJson(rawJson: string): {
+  rules: CustomAstRule[];
+  error?: string;
+} {
+  try {
+    const parsed = JSON.parse(rawJson);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return {
+        rules: [],
+        error: 'Expected a non-empty JSON array of custom AST rules.',
+      };
+    }
+
+    const normalized: CustomAstRule[] = [];
+    for (let i = 0; i < parsed.length; i += 1) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object') {
+        return { rules: [], error: `Entry #${i + 1} is not a valid rule object.` };
+      }
+      const r = item as Partial<CustomAstRule>;
+      if (!r.ruleId || !r.name || !r.targetNodeType) {
+        return {
+          rules: [],
+          error: `Entry #${i + 1} requires ruleId, name, and targetNodeType.`,
+        };
+      }
+      normalized.push({
+        id: r.id || `imported-${Date.now()}-${i}`,
+        ruleId: String(r.ruleId).trim(),
+        name: String(r.name).trim(),
+        description: String(r.description || ''),
+        enabled: r.enabled !== false,
+        severity:
+          r.severity === 'error' || r.severity === 'warning' || r.severity === 'info'
+            ? r.severity
+            : 'warning',
+        scope:
+          r.scope === 'all' ||
+          r.scope === 'non-test' ||
+          r.scope === 'class' ||
+          r.scope === 'trigger' ||
+          r.scope === 'test'
+            ? r.scope
+            : 'non-test',
+        targetNodeType: r.targetNodeType,
+        matchMode: r.matchMode === 'any' ? 'any' : 'all',
+        ancestorRequirement: r.ancestorRequirement || 'none',
+        predicates: Array.isArray(r.predicates)
+          ? r.predicates.map((p, pIdx) => ({
+              id: p.id || `imp-pred-${i}-${pIdx}`,
+              field: String(p.field || 'name'),
+              operator: p.operator || 'equals',
+              value: String(p.value ?? ''),
+            }))
+          : [],
+        suggestion: String(r.suggestion || 'Refactor to comply with workspace standard.'),
+      });
+    }
+
+    return { rules: normalized };
+  } catch {
+    return {
+      rules: [],
+      error: 'Invalid JSON syntax. Paste a valid exported policy array.',
+    };
+  }
+}

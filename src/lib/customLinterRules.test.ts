@@ -4,6 +4,8 @@ import { parseApexAst, walkApexAst } from './apexAst';
 import {
   DEFAULT_CUSTOM_AST_RULES,
   evaluateCustomAstRulesOnFile,
+  parseImportedPolicyJson,
+  validateRuleDraft,
 } from './customLinterRules';
 import type { ApexAstNode, ApexFile, CustomAstRule } from './apexTypes';
 
@@ -113,4 +115,54 @@ test('evaluates regex and boolean predicates on SoqlExpression nodes', () => {
   const diags = evaluateCustomAstRulesOnFile(SAMPLE_SERVICE, [soqlWithoutLimitRule]);
   assert.equal(diags.length, 1);
   assert.equal(diags[0].line, 5);
+});
+
+test('validates custom rule draft regexes, numeric thresholds, and imported JSON policy packs', () => {
+  const invalidErrors = validateRuleDraft({
+    ruleId: ' ',
+    name: '',
+    predicates: [
+      { id: '1', field: 'methodName', operator: 'matches_regex', value: '[unclosed' },
+      { id: '2', field: 'paramCount', operator: 'gt', value: 'abc' },
+    ],
+  });
+  assert.equal(invalidErrors.length, 4);
+
+  const validErrors = validateRuleDraft({
+    ruleId: 'TEAM-001',
+    name: 'Max 3 Params',
+    predicates: [{ id: '1', field: 'paramCount', operator: 'gt', value: '3' }],
+  });
+  assert.equal(validErrors.length, 0);
+
+  const imported = parseImportedPolicyJson(
+    JSON.stringify([
+      {
+        ruleId: 'IMP-TRIG-01',
+        name: 'Flag Trigger Logic Inside Trigger File',
+        targetNodeType: 'ForStatement',
+        scope: 'trigger',
+        ancestorRequirement: 'TriggerDeclaration',
+        predicates: [],
+      },
+    ])
+  );
+  assert.equal(imported.error, undefined);
+  assert.equal(imported.rules.length, 1);
+
+  const triggerFile: ApexFile = {
+    id: 'case-trig',
+    name: 'CaseTrigger.trigger',
+    kind: 'trigger',
+    apiVersion: '62.0',
+    updatedAt: '',
+    code: `trigger CaseTrigger on Case (before insert) {
+      for (Case c : Trigger.new) {
+        c.Subject = 'Updated';
+      }
+    }`,
+  };
+  const trigMatches = evaluateCustomAstRulesOnFile(triggerFile, imported.rules);
+  assert.equal(trigMatches.length, 1);
+  assert.equal(trigMatches[0].line, 2);
 });

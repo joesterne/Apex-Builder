@@ -1,11 +1,32 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import type { Request, Response } from 'express';
+import cookieParser from 'cookie-parser';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
+import type { SalesforceEnvironment } from './src/lib/salesforceOAuth.ts';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  clearRuntimeSalesforceConfig,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSalesforceSession,
+  getEffectiveSalesforceCredentials,
+  getRedirectUri,
+  getSalesforceSession,
+  isAllowedRequestOrigin,
+  normalizeAllowedSalesforceInstanceUrl,
+  renderOAuthCallbackHtml,
+  resolveLoginBaseUrl,
+  saveSalesforceSession,
+  setRuntimeSalesforceConfig,
+} from './server/salesforceOAuth.ts';
+import { deployLiveApexMetadata, pullLiveApexMetadata } from './server/salesforceTooling.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,10 +58,421 @@ function extractUpstreamErrorMessage(err: unknown): { status: number; message: s
 
 async function startServer() {
   const app = express();
+  // Trust Nginx reverse proxy (X-Forwarded-Proto: https) so Secure SameSite=None cookies work inside the iframe
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
+  app.use(cookieParser());
+
+  const SESSION_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  const STATE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
+  const isDirectLocalHttpRequest = (req: Request): boolean =>
+    !req.headers['x-forwarded-proto'] && !req.headers['x-forwarded-for'] && req.protocol === 'http';
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ status: 'ok', hasApiKey: Boolean(process.env.GEMINI_API_KEY) });
+    const creds = getEffectiveSalesforceCredentials();
+    res.json({
+      status: 'ok',
+      hasApiKey: Boolean(process.env['GEMINI_API_KEY']),
+      hasSalesforceOAuth: creds.source !== 'none',
+    });
+  });
+
+  // --- Salesforce Live OAuth 2.0 (Sandbox, Production, Custom My Domain) ---
+  app.get('/api/salesforce/auth/status', (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    const creds = getEffectiveSalesforceCredentials();
+    const configured = creds.source !== 'none';
+
+    if (!session) {
+      res.json({
+        configured,
+        configSource: creds.source,
+        maskedClientId: creds.maskedClientId,
+        connected: false,
+        callbackUrls: { current: getRedirectUri('/auth/callback') },
+      });
+      return;
+    }
+
+    res.json({
+      configured,
+      configSource: creds.source,
+      maskedClientId: creds.maskedClientId,
+      connected: true,
+      env: session.env,
+      instanceUrl: session.instanceUrl,
+      username: session.username,
+      orgName: session.orgName,
+      orgId: session.orgId,
+      apiVersion: session.apiVersion,
+      callbackUrls: { current: getRedirectUri('/auth/callback') },
+    });
+  });
+
+  app.post('/api/salesforce/auth/config', (req: Request, res: Response) => {
+    if (
+      !isAllowedRequestOrigin(req.headers.origin, {
+        allowDirectLocalHttp: isDirectLocalHttpRequest(req),
+      })
+    ) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const { clientId, clientSecret } = req.body as {
+      clientId?: string;
+      clientSecret?: string;
+    };
+
+    const cleanId = typeof clientId === 'string' ? clientId.trim() : '';
+    const cleanSecret = typeof clientSecret === 'string' ? clientSecret.trim() : '';
+    if (!cleanId || /\s/.test(cleanId) || cleanId.length < 8) {
+      res.status(400).json({ error: 'Enter a valid Salesforce Consumer Key (Client ID).' });
+      return;
+    }
+    if (!cleanSecret || /\s/.test(cleanSecret) || cleanSecret.length < 8) {
+      res.status(400).json({ error: 'Enter a valid Salesforce Consumer Secret (Client Secret).' });
+      return;
+    }
+
+    setRuntimeSalesforceConfig(cleanId, cleanSecret);
+    const creds = getEffectiveSalesforceCredentials();
+    res.json({
+      configured: true,
+      configSource: creds.source,
+      maskedClientId: creds.maskedClientId,
+      callbackUrls: { current: getRedirectUri('/auth/callback') },
+    });
+  });
+
+  app.delete('/api/salesforce/auth/config', (req: Request, res: Response) => {
+    if (
+      !isAllowedRequestOrigin(req.headers.origin, {
+        allowDirectLocalHttp: isDirectLocalHttpRequest(req),
+      })
+    ) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    clearRuntimeSalesforceConfig();
+    const creds = getEffectiveSalesforceCredentials();
+    res.json({
+      configured: creds.source !== 'none',
+      configSource: creds.source,
+      maskedClientId: creds.maskedClientId,
+      callbackUrls: { current: getRedirectUri('/auth/callback') },
+    });
+  });
+
+  app.get('/api/salesforce/auth/url', (req: Request, res: Response) => {
+    const { clientId, clientSecret } = getEffectiveSalesforceCredentials();
+    if (!clientId || !clientSecret) {
+      res.status(400).json({
+        error:
+          'Configure your Salesforce Consumer Key and Secret in the Connection Setup UI or Settings > Secrets.',
+        needsSetup: true,
+        callbackUrl: getRedirectUri('/auth/callback'),
+      });
+      return;
+    }
+
+    const rawEnv = typeof req.query['env'] === 'string' ? req.query['env'] : 'sandbox';
+    const env: SalesforceEnvironment =
+      rawEnv === 'production' || rawEnv === 'custom' ? rawEnv : 'sandbox';
+    const customDomain =
+      typeof req.query['customDomain'] === 'string' ? req.query['customDomain'] : undefined;
+
+    const loginBaseUrl = resolveLoginBaseUrl(env, customDomain);
+    if (!loginBaseUrl) {
+      res.status(400).json({
+        error:
+          'Invalid Salesforce login domain. Use login.salesforce.com, test.salesforce.com, or a valid *.my.salesforce.com HTTPS host.',
+      });
+      return;
+    }
+
+    const { state, nonce, codeChallenge } = createOAuthState({ loginBaseUrl, env });
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_OPTIONS,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const redirectUri = getRedirectUri('/auth/callback');
+    const params = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: 'api refresh_token id',
+      state,
+      code_challenge: codeChallenge,
+      code_challenge_method: 'S256',
+      prompt: 'login consent',
+    });
+
+    res.json({
+      url: `${loginBaseUrl}/services/oauth2/authorize?${params.toString()}`,
+      env,
+      loginBaseUrl,
+      redirectUri,
+    });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req: Request, res: Response) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const errorDescription =
+      typeof req.query['error_description'] === 'string'
+        ? req.query['error_description']
+        : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_OPTIONS);
+
+    if (error) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, errorDescription || error));
+      return;
+    }
+
+    const pending = consumeOAuthState(state, stateNonce);
+    if (!code || !pending) {
+      res
+        .status(400)
+        .type('html')
+        .send(renderOAuthCallbackHtml(false, 'Invalid or expired OAuth state cookie.'));
+      return;
+    }
+
+    try {
+      const { clientId, clientSecret } = getEffectiveSalesforceCredentials();
+      const redirectUri = getRedirectUri('/auth/callback');
+
+      const tokenResp = await fetch(`${pending.loginBaseUrl}/services/oauth2/token`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: clientId,
+          client_secret: clientSecret,
+          code,
+          redirect_uri: redirectUri,
+          code_verifier: pending.codeVerifier,
+        }),
+      });
+
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        instance_url?: string;
+        id?: string;
+        error?: string;
+        error_description?: string;
+      };
+
+      if (!tokenResp.ok || !tokenData.access_token || !tokenData.instance_url) {
+        throw new Error(
+          tokenData.error_description || tokenData.error || 'Salesforce token exchange failed'
+        );
+      }
+
+      const safeInstanceUrl = normalizeAllowedSalesforceInstanceUrl(tokenData.instance_url);
+      if (!safeInstanceUrl) {
+        throw new Error('Returned Salesforce instance_url failed domain security validation.');
+      }
+
+      let username: string | undefined;
+      let orgId: string | undefined;
+      let orgName: string | undefined;
+
+      try {
+        const userResp = await fetch(`${safeInstanceUrl}/services/oauth2/userinfo`, {
+          headers: {
+            Authorization: `Bearer ${tokenData.access_token}`,
+            Accept: 'application/json',
+          },
+        });
+        if (userResp.ok) {
+          const userInfo = (await userResp.json()) as {
+            preferred_username?: string;
+            email?: string;
+            organization_id?: string;
+          };
+          username = userInfo.preferred_username || userInfo.email;
+          orgId = userInfo.organization_id;
+        }
+      } catch {
+        // Non-fatal metadata enrichment
+      }
+
+      try {
+        const orgQuery = encodeURIComponent('SELECT Id, Name FROM Organization LIMIT 1');
+        const orgResp = await fetch(
+          `${safeInstanceUrl}/services/data/v62.0/query/?q=${orgQuery}`,
+          {
+            headers: {
+              Authorization: `Bearer ${tokenData.access_token}`,
+              Accept: 'application/json',
+            },
+          }
+        );
+        if (orgResp.ok) {
+          const orgJson = (await orgResp.json()) as {
+            records?: Array<{ Id?: string; Name?: string }>;
+          };
+          if (orgJson.records?.[0]) {
+            orgName = orgJson.records[0].Name;
+            orgId = orgId || orgJson.records[0].Id;
+          }
+        }
+      } catch {
+        // Non-fatal metadata enrichment
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSalesforceSession(sessionId, {
+        accessToken: tokenData.access_token,
+        refreshToken: tokenData.refresh_token,
+        instanceUrl: safeInstanceUrl,
+        loginBaseUrl: pending.loginBaseUrl,
+        env: pending.env,
+        orgId,
+        username,
+        orgName,
+        apiVersion: '62.0',
+      });
+
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...SESSION_COOKIE_OPTIONS,
+        maxAge: 12 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Salesforce token exchange failed';
+      console.error('Salesforce OAuth callback error:', msg);
+      // Avoid 502/503/504: AI Studio's Nginx proxy intercepts them with warmup.html
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, msg));
+    }
+  });
+
+  app.post('/api/salesforce/auth/logout', async (req: Request, res: Response) => {
+    if (
+      !isAllowedRequestOrigin(req.headers.origin, {
+        allowDirectLocalHttp: isDirectLocalHttpRequest(req),
+      })
+    ) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    if (session) {
+      const revokeUrl = normalizeAllowedSalesforceInstanceUrl(session.loginBaseUrl);
+      if (revokeUrl) {
+        await fetch(`${revokeUrl}/services/oauth2/revoke`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: session.accessToken }),
+        }).catch(() => undefined);
+      }
+    }
+    deleteSalesforceSession(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, SESSION_COOKIE_OPTIONS);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/salesforce/metadata', async (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'No active Salesforce org session. Connect Sandbox or Production first.' });
+      return;
+    }
+
+    try {
+      const files = await pullLiveApexMetadata(sid, session);
+      res.json({
+        files,
+        env: session.env,
+        instanceUrl: session.instanceUrl,
+        orgId: session.orgId,
+        orgName: session.orgName,
+        username: session.username,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to pull Apex metadata from Salesforce org.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/salesforce/deploy', async (req: Request, res: Response) => {
+    if (
+      !isAllowedRequestOrigin(req.headers.origin, {
+        allowDirectLocalHttp: isDirectLocalHttpRequest(req),
+      })
+    ) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'No active Salesforce org session. Connect Sandbox or Production first.' });
+      return;
+    }
+
+    const { files } = req.body as {
+      files?: Array<{ name?: string; kind?: string; code?: string }>;
+    };
+    if (!Array.isArray(files) || files.length === 0) {
+      res.status(400).json({ error: 'Provide at least one Apex file to deploy.' });
+      return;
+    }
+
+    const sanitizedFiles = files
+      .filter(
+        (f): f is { name: string; kind: 'class' | 'trigger' | 'test'; code: string } =>
+          Boolean(f && typeof f.name === 'string' && typeof f.code === 'string')
+      )
+      .map((f) => ({
+        name: f.name,
+        kind: (f.kind === 'trigger' ? 'trigger' : f.kind === 'test' ? 'test' : 'class') as
+          | 'class'
+          | 'trigger'
+          | 'test',
+        code: f.code,
+      }));
+
+    if (sanitizedFiles.length === 0) {
+      res.status(400).json({ error: 'No valid Apex source files included in deploy payload.' });
+      return;
+    }
+
+    try {
+      const deployResult = await deployLiveApexMetadata(sid, session, sanitizedFiles);
+      res.json(deployResult);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Salesforce Tooling API deploy failed.';
+      res.status(500).json({ error: msg });
+    }
   });
 
   // 1. AI-powered Apex suggestions, refactoring, bulkification, and fast inline completion

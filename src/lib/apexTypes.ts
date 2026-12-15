@@ -315,3 +315,74 @@ export interface CustomAstRule {
   predicates: AstRulePredicate[];
   suggestion: string;
 }
+
+export type SfdxFileSyncStatus =
+  | 'synced'
+  | 'local-modified'
+  | 'local-new'
+  | 'remote-new'
+  | 'remote-modified'
+  | 'conflict';
+
+export type SfdxOrgSyncOverallState =
+  | 'synced'
+  | 'push-needed'
+  | 'pull-needed'
+  | 'diverged'
+  | 'conflict'
+  | 'pushing'
+  | 'pulling'
+  | 'checking';
+
+export interface SfdxSyncSnapshotEntry {
+  fileId: string;
+  fileName: string;
+  kind: ApexFileKind;
+  codeHash: string;
+  syncedAt: string;
+}
+
+export interface SfdxRemotePendingItem {
+  id: string;
+  fileName: string;
+  kind: ApexFileKind;
+  apiVersion: string;
+  changeType: 'add' | 'modify';
+  code: string;
+  remoteUpdatedAt: string;
+  author: string;
+}
+
+export interface SfdxSyncState {
+  scratchOrgAlias: string;
+  scratchOrgId: string;
+  instanceUrl: string;
+  apiVersion: string;
+  expiresInDays: number;
+  baselines: Record<string, SfdxSyncSnapshotEntry>;
+  remotePending: SfdxRemotePendingItem[];
+  lastPushAt: string | null;
+  lastPullAt: string | null;
+  lastCheckedAt: string | null;
+  lastActionSummary: string;
+}
+
+export interface SfdxTrackedChangeItem {
+  fileId: string;
+  fileName: string;
+  sfdxPath: string;
+  status: SfdxFileSyncStatus;
+  direction: 'push' | 'pull' | 'conflict';
+  detail: string;
+}
+
+export interface SfdxWorkspaceSyncSummary {
+  overallState: SfdxOrgSyncOverallState;
+  statusByFileId: Record<string, SfdxFileSyncStatus>;
+  pushItems: SfdxTrackedChangeItem[];
+  pullItems: SfdxTrackedChangeItem[];
+  conflictItems: SfdxTrackedChangeItem[];
+  syncedCount: number;
+  totalTrackedCount: number;
+}
+

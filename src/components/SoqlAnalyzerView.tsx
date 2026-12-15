@@ -5,11 +5,20 @@ import {
   Check,
   Copy,
   Database,
+  Download,
   GitBranch,
+  KeyRound,
   Loader2,
   SearchCode,
 } from 'lucide-react';
-import { analyzeSoqlStatic, extractAllWorkspaceSoql } from '../lib/soqlAnalyzer';
+import {
+  analyzeSoqlStatic,
+  auditWorkspaceSoqlIndexes,
+  extractAllWorkspaceSoql,
+  recommendSoqlIndexes,
+  type IndexEligibilityKind,
+  type IndexRecommendationPriority,
+} from '../lib/soqlAnalyzer';
 import type {
   ApexFile,
   ExtractedSoqlQuery,
@@ -24,6 +33,17 @@ interface SoqlAnalyzerViewProps {
 }
 
 const SAMPLE_PRESETS = [
+  {
+    label: 'Unindexed Custom + Composite WHERE',
+    soql: `SELECT Id, CaseNumber, Subject, Priority_Tier__c
+FROM Case
+WHERE Status__c = 'Open'
+AND Priority_Tier__c = 'P1'
+AND Region_Code__c = 'EMEA'
+ORDER BY Escalated_At__c DESC
+WITH USER_MODE
+LIMIT 200`,
+  },
   {
     label: 'Table Scan Risk (Wildcard + !=)',
     soql: `SELECT Id, Name, Email, Status
@@ -62,6 +82,28 @@ function scanRiskColorClass(risk: ScanRiskLevel): string {
   return 'text-red-600 dark:text-red-400';
 }
 
+function indexPriorityColorClass(priority: IndexRecommendationPriority): string {
+  if (priority === 'Critical') return 'text-red-600 dark:text-red-400';
+  if (priority === 'High') return 'text-amber-600 dark:text-amber-400';
+  if (priority === 'Medium') return 'text-sky-700 dark:text-sky-400';
+  return 'text-emerald-700 dark:text-emerald-400';
+}
+
+function eligibilityLabel(kind: IndexEligibilityKind): string {
+  switch (kind) {
+    case 'single-column':
+      return 'Single-Column Index';
+    case 'composite':
+      return 'Two-Column Composite Index';
+    case 'parent-object':
+      return 'Parent SObject Index';
+    case 'rewrite-required':
+      return 'Rewrite + Index';
+    case 'order-by-sort':
+      return 'ORDER BY Sort Index';
+  }
+}
+
 export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProps) {
   const workspaceQueries = useMemo(() => extractAllWorkspaceSoql(files), [files]);
 
@@ -78,8 +120,22 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
   const [error, setError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<SoqlAiAnalysisResponse | null>(null);
   const [copiedOptimized, setCopiedOptimized] = useState(false);
+  const [ddlFormat, setDdlFormat] = useState<'sql' | 'metadata'>('sql');
+  const [copiedDdlId, setCopiedDdlId] = useState<string | null>(null);
 
   const staticAnalysis = useMemo(() => analyzeSoqlStatic(soqlInput), [soqlInput]);
+  const indexReport = useMemo(
+    () => recommendSoqlIndexes(soqlInput, { estimatedVolume }),
+    [soqlInput, estimatedVolume]
+  );
+  const workspaceIndexAudit = useMemo(
+    () => auditWorkspaceSoqlIndexes(files, { estimatedVolume }),
+    [files, estimatedVolume]
+  );
+  const flaggedWorkspaceAudit = useMemo(
+    () => workspaceIndexAudit.filter((item) => item.report.recommendations.length > 0),
+    [workspaceIndexAudit]
+  );
   const selectedWorkspaceQuery: ExtractedSoqlQuery | undefined = useMemo(
     () => workspaceQueries.find((q) => q.id === selectedQueryId),
     [workspaceQueries, selectedQueryId]
@@ -135,11 +191,59 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
     }
   };
 
+  const copyTextToClipboard = async (text: string) => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+    } catch {
+      // Fallback below when Clipboard API permission is unavailable (e.g. restricted iframe)
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      textarea.remove();
+    } catch {
+      // Ignore if environment completely blocks clipboard writes
+    }
+  };
+
   const handleCopyOptimized = () => {
     if (!aiResult?.optimizedSoql) return;
-    navigator.clipboard?.writeText(aiResult.optimizedSoql);
+    void copyTextToClipboard(aiResult.optimizedSoql);
     setCopiedOptimized(true);
     setTimeout(() => setCopiedOptimized(false), 1500);
+  };
+
+  const handleCopyDdl = (key: string, text: string) => {
+    void copyTextToClipboard(text);
+    setCopiedDdlId(key);
+    setTimeout(() => setCopiedDdlId((prev) => (prev === key ? null : prev)), 1500);
+  };
+
+  const handleDownloadDdl = () => {
+    const content =
+      ddlFormat === 'sql' ? indexReport.combinedSqlDdl : indexReport.combinedMetadataXml;
+    const ext = ddlFormat === 'sql' ? 'sql' : 'xml';
+    const fileName = `${indexReport.sobject.toLowerCase()}-custom-indexes.${ext}`;
+    const blob = new Blob([content], {
+      type: ddlFormat === 'sql' ? 'application/sql;charset=utf-8' : 'application/xml;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
   };
 
   return (
@@ -163,10 +267,21 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
           <div className="lg:col-span-5 space-y-4">
             {/* Workspace Queries */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   Workspace SOQL ({workspaceQueries.length})
                 </h2>
+                <span
+                  className={`text-[11px] font-mono tabular-nums ${
+                    flaggedWorkspaceAudit.length > 0
+                      ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {flaggedWorkspaceAudit.length > 0
+                    ? `${flaggedWorkspaceAudit.length} unindexed`
+                    : 'All indexed'}
+                </span>
               </div>
 
               {workspaceQueries.length === 0 ? (
@@ -201,7 +316,7 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
                           <div className="mt-1 font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate">
                             {wq.rawSoql}
                           </div>
-                          <div className="mt-1 flex items-center gap-2 text-[11px] font-mono">
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] font-mono">
                             <span className={selectivityColorClass(quickStatic.selectivity)}>
                               {quickStatic.selectivity}
                             </span>
@@ -209,6 +324,21 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
                             <span className="text-slate-500 dark:text-slate-400">
                               {wq.sobject}
                             </span>
+                            {(() => {
+                              const auditItem = workspaceIndexAudit.find(
+                                (item) => item.query.id === wq.id
+                              );
+                              const recCount = auditItem?.report.recommendations.length ?? 0;
+                              if (recCount === 0) return null;
+                              return (
+                                <>
+                                  <span aria-hidden="true" className="text-slate-400">·</span>
+                                  <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                    {recCount} idx DDL
+                                  </span>
+                                </>
+                              );
+                            })()}
                           </div>
                         </button>
 
@@ -410,6 +540,187 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
                 </div>
               )}
             </div>
+
+            {/* Custom Index & DDL Recommendation Engine */}
+            <section
+              aria-labelledby="custom-index-engine-heading"
+              className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2
+                  id="custom-index-engine-heading"
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2"
+                >
+                  <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  <span>Custom Index & DDL Recommendation Engine</span>
+                </h2>
+                <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+                  <span className={`font-semibold ${indexPriorityColorClass(indexReport.overallPriority)}`}>
+                    Priority: {indexReport.overallPriority}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span className="text-slate-500 dark:text-slate-400 uppercase">
+                    {indexReport.volumeTier}
+                  </span>
+                </div>
+              </div>
+
+              <div className="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <span>{indexReport.summaryNote}</span>
+                <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">
+                  {indexReport.indexedPredicateCount} indexed · {indexReport.unindexedPredicateCount} unindexed WHERE
+                </span>
+              </div>
+
+              {indexReport.recommendations.length === 0 ? (
+                <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                  {indexReport.hasWhereClause
+                    ? 'All WHERE filters already resolve via standard Salesforce B-tree or External ID indexes.'
+                    : 'No field-level index DDL generated until a selective WHERE predicate is defined.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
+                  {indexReport.recommendations.map((rec) => (
+                    <div key={rec.id} className="p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 font-mono">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {rec.targetSObject} ({rec.fields.join(', ')})
+                          </span>
+                          <span aria-hidden="true" className="text-slate-400">·</span>
+                          <span className="text-slate-600 dark:text-slate-400">
+                            {eligibilityLabel(rec.eligibility)}
+                          </span>
+                          {rec.externalIdEligible && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-400">·</span>
+                              <span className="text-sky-700 dark:text-sky-400 font-medium">
+                                External ID Eligible
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span
+                          className={`text-[11px] font-mono font-semibold ${indexPriorityColorClass(
+                            rec.priority
+                          )}`}
+                        >
+                          {rec.priority}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {rec.rationale}
+                      </div>
+
+                      {rec.remediationNote && (
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300 leading-relaxed">
+                          {rec.remediationNote}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-2.5 py-1.5">
+                        <code className="min-w-0 flex-1 text-[11px] font-mono text-slate-900 dark:text-slate-100 overflow-x-auto whitespace-nowrap">
+                          {rec.sqlDdl}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyDdl(rec.id, rec.sqlDdl)}
+                          aria-label={`Copy DDL for ${rec.indexName}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-sky-700 dark:text-sky-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded shrink-0 transition-colors"
+                        >
+                          {copiedDdlId === rec.id ? (
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>{copiedDdlId === rec.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Combined DDL & Salesforce Metadata Script */}
+              <div className="space-y-2 pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    role="group"
+                    aria-label="Custom index output format"
+                    className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setDdlFormat('sql')}
+                      aria-pressed={ddlFormat === 'sql'}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        ddlFormat === 'sql'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      CREATE INDEX DDL
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDdlFormat('metadata')}
+                      aria-pressed={ddlFormat === 'metadata'}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                        ddlFormat === 'metadata'
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      Salesforce Metadata XML
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyDdl(
+                          'combined-script',
+                          ddlFormat === 'sql'
+                            ? indexReport.combinedSqlDdl
+                            : indexReport.combinedMetadataXml
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-sky-700 dark:text-sky-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors"
+                    >
+                      {copiedDdlId === 'combined-script' ? (
+                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>
+                        {copiedDdlId === 'combined-script'
+                          ? 'Copied'
+                          : ddlFormat === 'sql'
+                            ? 'Copy DDL'
+                            : 'Copy XML'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadDdl}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Download .{ddlFormat === 'sql' ? 'sql' : 'xml'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <pre className="p-3 text-xs font-mono leading-relaxed bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-900 dark:text-slate-100 overflow-x-auto max-h-56 overflow-y-auto">
+                  {ddlFormat === 'sql'
+                    ? indexReport.combinedSqlDdl
+                    : indexReport.combinedMetadataXml}
+                </pre>
+              </div>
+            </section>
 
             {/* AI Error */}
             {error && (

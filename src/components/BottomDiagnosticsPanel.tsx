@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Copy, Info, Loader2, Terminal } from 'lucide-react';
-import { buildSfdxCommands, generateMetadataXml, getSfdxPath } from '../lib/apexFormatter';
-import { computeSuiteProgressMetrics } from '../lib/testRunnerProgress';
+import { CoverageProgressBar, CoveragePulseIndicator } from './CoverageProgressBar';
+import { DiagnosticsTabBadge } from './DiagnosticsTabBadge';
+import { buildSfdxCommands, generateMetadataXml } from '../lib/apexFormatter';
+import { summarizeDiagnosticsTabSignals } from '../lib/diagnosticsSignals';
+import { computeSuiteProgressMetrics, getCoverageVisualState } from '../lib/testRunnerProgress';
 import type {
   ApexDiagnostic,
   ApexFile,
@@ -84,6 +87,19 @@ export function BottomDiagnosticsPanel({
       }
     );
 
+  const tabSignals = useMemo(
+    () =>
+      summarizeDiagnosticsTabSignals({
+        activeFileId: activeFile.id,
+        activeFileName: activeFile.name,
+        diagnostics,
+        workspaceBulkification,
+        peakGovernor,
+        latestTestResults,
+      }),
+    [activeFile.id, activeFile.name, diagnostics, workspaceBulkification, peakGovernor, latestTestResults]
+  );
+
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value);
     setCopiedKey(key);
@@ -103,13 +119,24 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'problems'}
             onClick={() => onChangeTab('problems')}
-            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'problems'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Problems ({diagnostics.length})
+            <span>Problems</span>
+            <DiagnosticsTabBadge
+              count={tabSignals.problemsCount}
+              tone={
+                tabSignals.problemsErrorCount > 0 || tabSignals.problemsHasGovernorWarning
+                  ? 'error'
+                  : tabSignals.problemsCount > 0
+                    ? 'warning'
+                    : 'neutral'
+              }
+              pulse={tabSignals.problemsHasGovernorWarning}
+            />
           </button>
 
           <button
@@ -117,13 +144,27 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'tests'}
             onClick={() => onChangeTab('tests')}
-            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'tests'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Test Results ({totalPassed} Pass{totalFailed > 0 ? `, ${totalFailed} Fail` : ''})
+            <span>Test Results</span>
+            <DiagnosticsTabBadge
+              count={
+                tabSignals.failedTestCount > 0
+                  ? tabSignals.failedTestCount
+                  : tabSignals.passedTestCount
+              }
+              label={
+                tabSignals.failedTestCount > 0
+                  ? `${tabSignals.passedTestCount} Pass · ${tabSignals.failedTestCount} Fail`
+                  : `${tabSignals.passedTestCount} Pass`
+              }
+              tone={tabSignals.failedTestCount > 0 ? 'error' : 'success'}
+              showZero={latestTestResults.length > 0}
+            />
           </button>
 
           <button
@@ -131,13 +172,18 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'governor'}
             onClick={() => onChangeTab('governor')}
-            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'governor'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Governor Limits
+            <span>Governor Limits</span>
+            <DiagnosticsTabBadge
+              count={tabSignals.governorBadgeCount}
+              tone={tabSignals.governorMaxSeverity === 'error' ? 'error' : 'warning'}
+              pulse={tabSignals.governorHasWarning}
+            />
           </button>
 
           <button
@@ -145,13 +191,18 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'bulkification'}
             onClick={() => onChangeTab('bulkification')}
-            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'bulkification'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Bulkification ({workspaceBulkification.totalFindings})
+            <span>Bulkification</span>
+            <DiagnosticsTabBadge
+              count={tabSignals.bulkificationCount}
+              tone={tabSignals.bulkificationHasGovernorWarning ? 'error' : 'warning'}
+              pulse={tabSignals.bulkificationHasGovernorWarning}
+            />
           </button>
 
           <button
@@ -298,7 +349,7 @@ export function BottomDiagnosticsPanel({
               <div className="space-y-3">
                 {latestTestResults.map((run, idx) => (
                   <motion.div
-                    key={`${run.testFileId}-${executionProgress.lastRunSeq}`}
+                    key={run.testFileId}
                     initial={{ opacity: 0, y: 6 }}
                     animate={{ opacity: 1, y: 0 }}
                     transition={{
@@ -318,21 +369,25 @@ export function BottomDiagnosticsPanel({
                             {run.passed}/{run.methods.length} Passed
                           </span>
                           <span aria-hidden="true">·</span>
-                          <span>{run.coveragePercent}% Coverage</span>
+                          <span
+                            className={`inline-flex items-center gap-1.5 font-semibold ${
+                              getCoverageVisualState(run.coveragePercent).textColorClass
+                            }`}
+                          >
+                            <CoveragePulseIndicator percent={run.coveragePercent} showLabel={false} />
+                            {run.coveragePercent}% Coverage
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span>{run.durationMs}ms</span>
                         </div>
                       </div>
-                      <div className="h-1 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                        <motion.div
-                          className={`h-full rounded-full ${
-                            run.coveragePercent >= 75 ? 'bg-emerald-500' : 'bg-amber-500'
-                          }`}
-                          initial={{ width: '0%' }}
-                          animate={{ width: `${run.coveragePercent}%` }}
-                          transition={{ duration: 0.42, ease: [0.22, 1, 0.36, 1] }}
-                        />
-                      </div>
+                      <CoverageProgressBar
+                        percent={run.coveragePercent}
+                        label={`${run.testClassName} line coverage`}
+                        heightClass="h-1.5"
+                        runSeq={executionProgress.lastRunSeq}
+                        isRunning={executionProgress.runningTestFileIds.includes(run.testFileId)}
+                      />
                     </div>
 
                     <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -373,76 +428,111 @@ export function BottomDiagnosticsPanel({
         )}
 
         {activeTab === 'governor' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {[
-              {
-                label: 'SOQL Queries',
-                used: peakGovernor.soqlQueries,
-                limit: peakGovernor.soqlLimit,
-                unit: '',
-              },
-              {
-                label: 'DML Statements',
-                used: peakGovernor.dmlStatements,
-                limit: peakGovernor.dmlLimit,
-                unit: '',
-              },
-              {
-                label: 'DML Rows',
-                used: peakGovernor.dmlRows,
-                limit: peakGovernor.dmlRowsLimit,
-                unit: '',
-              },
-              {
-                label: 'CPU Time',
-                used: peakGovernor.cpuTimeMs,
-                limit: peakGovernor.cpuLimitMs,
-                unit: 'ms',
-              },
-              {
-                label: 'Heap Size',
-                used: peakGovernor.heapKb,
-                limit: peakGovernor.heapLimitKb,
-                unit: 'KB',
-              },
-            ].map((item) => {
-              const pct = Math.min(100, Math.round((item.used / item.limit) * 100));
-              const isOver = item.used > item.limit;
-              const isWarn = !isOver && pct >= 70;
-              return (
-                <div
-                  key={item.label}
-                  className="p-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50/50 dark:bg-slate-900/40"
-                >
-                  <div className="text-xs text-slate-600 dark:text-slate-400">{item.label}</div>
-                  <div
-                    className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
-                      isOver
-                        ? 'text-red-600 dark:text-red-400'
-                        : isWarn
-                          ? 'text-amber-600 dark:text-amber-400'
-                          : 'text-slate-900 dark:text-slate-100'
-                    }`}
-                  >
-                    {item.used} / {item.limit} {item.unit}
-                  </div>
-                  <div className="mt-2 h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                    <motion.div
-                      className={`h-full rounded-full ${
-                        isOver
-                          ? 'bg-red-600'
-                          : isWarn
-                            ? 'bg-amber-500'
-                            : 'bg-sky-600'
-                      }`}
-                      initial={{ width: '0%' }}
-                      animate={{ width: `${pct}%` }}
-                      transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
-                    />
-                  </div>
+          <div className="space-y-3">
+            {tabSignals.staticGovernorFindings.length > 0 && (
+              <div className="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>
+                      Static Analysis Governor Warnings ({tabSignals.staticGovernorFindings.length})
+                    </span>
+                  </span>
                 </div>
-              );
-            })}
+                <div className="space-y-1">
+                  {tabSignals.staticGovernorFindings.map((finding) => (
+                    <button
+                      key={finding.id}
+                      type="button"
+                      onClick={() => onJumpToFileLine(finding.fileId, finding.line)}
+                      className="w-full flex items-center justify-between gap-2 px-2 py-1 text-left text-[11px] rounded hover:bg-rose-100/80 dark:hover:bg-rose-900/40 transition-colors"
+                    >
+                      <span className="text-slate-800 dark:text-slate-200 truncate">
+                        <span className="font-mono font-semibold text-rose-700 dark:text-rose-300">
+                          {finding.fileName}:{finding.line}
+                        </span>{' '}
+                        · {finding.message}
+                      </span>
+                      <span className="font-mono text-[10px] text-rose-700 dark:text-rose-300 shrink-0">
+                        {finding.ruleId}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              {[
+                {
+                  label: 'SOQL Queries',
+                  used: peakGovernor.soqlQueries,
+                  limit: peakGovernor.soqlLimit,
+                  unit: '',
+                },
+                {
+                  label: 'DML Statements',
+                  used: peakGovernor.dmlStatements,
+                  limit: peakGovernor.dmlLimit,
+                  unit: '',
+                },
+                {
+                  label: 'DML Rows',
+                  used: peakGovernor.dmlRows,
+                  limit: peakGovernor.dmlRowsLimit,
+                  unit: '',
+                },
+                {
+                  label: 'CPU Time',
+                  used: peakGovernor.cpuTimeMs,
+                  limit: peakGovernor.cpuLimitMs,
+                  unit: 'ms',
+                },
+                {
+                  label: 'Heap Size',
+                  used: peakGovernor.heapKb,
+                  limit: peakGovernor.heapLimitKb,
+                  unit: 'KB',
+                },
+              ].map((item) => {
+                const pct = Math.min(100, Math.round((item.used / item.limit) * 100));
+                const isOver = item.used > item.limit;
+                const isWarn = !isOver && pct >= 70;
+                return (
+                  <div
+                    key={item.label}
+                    className="p-3 border border-slate-200 dark:border-slate-800 rounded-lg bg-slate-50/50 dark:bg-slate-900/40"
+                  >
+                    <div className="text-xs text-slate-600 dark:text-slate-400">{item.label}</div>
+                    <div
+                      className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                        isOver
+                          ? 'text-red-600 dark:text-red-400'
+                          : isWarn
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                      }`}
+                    >
+                      {item.used} / {item.limit} {item.unit}
+                    </div>
+                    <div className="mt-2 h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                      <motion.div
+                        className={`h-full rounded-full ${
+                          isOver
+                            ? 'bg-red-600'
+                            : isWarn
+                              ? 'bg-amber-500'
+                              : 'bg-sky-600'
+                        }`}
+                        initial={{ width: '0%' }}
+                        animate={{ width: `${pct}%` }}
+                        transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeSuiteProgressMetrics } from './testRunnerProgress';
+import {
+  clampCoveragePercent,
+  computeSuiteProgressMetrics,
+  getCoverageVisualState,
+} from './testRunnerProgress';
 import type { ApexTestRunResult, TestExecutionProgress } from './apexTypes';
 
 function makeMockRun(id: string, passed: number, failed: number, coverage: number): ApexTestRunResult {
@@ -62,3 +66,32 @@ test('marks 100% complete when idle with results and checks 75% Salesforce cover
   assert.equal(lowCovMetrics.executionPercent, 100);
   assert.equal(lowCovMetrics.meetsSalesforceDeployThreshold, false);
 });
+
+test('clamps out-of-range and non-finite coverage percentages', () => {
+  assert.equal(clampCoveragePercent(-12), 0);
+  assert.equal(clampCoveragePercent(142.4), 100);
+  assert.equal(clampCoveragePercent(83.6), 84);
+  assert.equal(clampCoveragePercent(Number.NaN), 0);
+});
+
+test('returns color-coded tier and pulse timings for optimal, warning, and critical coverage', () => {
+  const optimal = getCoverageVisualState(94);
+  assert.equal(optimal.tier, 'optimal');
+  assert.equal(optimal.meetsThreshold, true);
+  assert.ok(optimal.barFillClass.includes('emerald'));
+  assert.equal(optimal.pulseClass, 'coverage-pulse-optimal');
+
+  const warning = getCoverageVisualState(78);
+  assert.equal(warning.tier, 'warning');
+  assert.equal(warning.meetsThreshold, true);
+  assert.ok(warning.barFillClass.includes('amber'));
+  assert.equal(warning.pulseClass, 'coverage-pulse-warning');
+
+  const critical = getCoverageVisualState(58);
+  assert.equal(critical.tier, 'critical');
+  assert.equal(critical.meetsThreshold, false);
+  assert.ok(critical.barFillClass.includes('rose'));
+  assert.equal(critical.pulseClass, 'coverage-pulse-critical');
+  assert.ok(critical.pulseDurationSec < optimal.pulseDurationSec);
+});
+

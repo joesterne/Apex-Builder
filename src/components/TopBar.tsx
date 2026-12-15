@@ -1,6 +1,6 @@
 import { Loader2, Play } from 'lucide-react';
 
-export type AppSection = 'workbench' | 'tests' | 'soql' | 'bulkify' | 'rules' | 'docs' | 'vscode';
+export type AppSection = 'workbench' | 'tests' | 'soql' | 'bulkify' | 'rules' | 'triggers' | 'docs' | 'vscode';
 
 interface TopBarProps {
   activeSection: AppSection;

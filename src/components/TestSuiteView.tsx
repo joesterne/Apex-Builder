@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Download, FlaskConical, Loader2, Play, ShieldCheck, Wand2 } from 'lucide-react';
+import { CoverageProgressBar, CoveragePulseIndicator } from './CoverageProgressBar';
 import { TestStubGeneratorPanel } from './TestStubGeneratorPanel';
-import { computeSuiteProgressMetrics } from '../lib/testRunnerProgress';
+import { computeSuiteProgressMetrics, getCoverageVisualState } from '../lib/testRunnerProgress';
 import { detectIntegrationPatterns } from '../lib/testStubGenerator';
 import type { ApexFile, ApexTestRunResult, TestExecutionProgress } from '../lib/apexTypes';
 
@@ -212,35 +213,32 @@ export function TestSuiteView({
                 </div>
               </div>
 
-              <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
+              <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-slate-600 dark:text-slate-400 font-medium">
                     Org Coverage Baseline (75% min)
                   </span>
-                  <span
-                    className={`font-mono font-semibold tabular-nums ${
-                      metrics.meetsSalesforceDeployThreshold
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-red-600 dark:text-red-400'
-                    }`}
-                  >
-                    {metrics.averageCoveragePercent}% Avg
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <CoveragePulseIndicator
+                      percent={metrics.averageCoveragePercent}
+                      showLabel={true}
+                    />
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        getCoverageVisualState(metrics.averageCoveragePercent).textColorClass
+                      }`}
+                    >
+                      {metrics.averageCoveragePercent}% Avg
+                    </span>
+                  </div>
                 </div>
-                <div className="relative h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                  <motion.div
-                    className={`h-full rounded-full ${
-                      metrics.meetsSalesforceDeployThreshold ? 'bg-sky-600' : 'bg-red-500'
-                    }`}
-                    initial={{ width: '0%' }}
-                    animate={{ width: `${metrics.averageCoveragePercent}%` }}
-                    transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
-                  />
-                  <div
-                    title="Salesforce 75% deployment minimum"
-                    className="absolute top-0 bottom-0 left-[75%] w-0.5 bg-slate-900/40 dark:bg-white/50"
-                  />
-                </div>
+                <CoverageProgressBar
+                  percent={metrics.averageCoveragePercent}
+                  label="Organization average test coverage"
+                  heightClass="h-2"
+                  runSeq={executionProgress.lastRunSeq}
+                  isRunning={executionProgress.isRunning}
+                />
               </div>
             </div>
           )}
@@ -365,8 +363,30 @@ export function TestSuiteView({
                               </div>
                             ) : (
                               run && (
-                                <div className="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                                  {run.passed}/{run.methods.length} Passed · {run.coveragePercent}% Coverage · {run.durationMs}ms
+                                <div className="mt-1.5 space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                    <span>
+                                      {run.passed}/{run.methods.length} Passed · {run.durationMs}ms
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 font-semibold ${
+                                        getCoverageVisualState(run.coveragePercent).textColorClass
+                                      }`}
+                                    >
+                                      <CoveragePulseIndicator
+                                        percent={run.coveragePercent}
+                                        showLabel={false}
+                                      />
+                                      {run.coveragePercent}%
+                                    </span>
+                                  </div>
+                                  <CoverageProgressBar
+                                    percent={run.coveragePercent}
+                                    label={`${tf.name} line coverage`}
+                                    heightClass="h-1.5"
+                                    runSeq={executionProgress.lastRunSeq}
+                                    isRunning={isThisRunning}
+                                  />
                                 </div>
                               )
                             )}
@@ -470,14 +490,14 @@ export function TestSuiteView({
                 </div>
               ) : (
                 <motion.div
-                  key={`${activeRun.testFileId}-${executionProgress.lastRunSeq}`}
+                  key="active-run-detail"
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
                   className="space-y-4"
                 >
                   <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
+                    <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h2 className="font-mono text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -489,26 +509,31 @@ export function TestSuiteView({
                             </div>
                           )}
                         </div>
-                        <div className="font-mono text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                          {activeRun.coveragePercent}% Line Coverage
+                        <div className="flex items-center gap-2.5">
+                          <CoveragePulseIndicator
+                            percent={activeRun.coveragePercent}
+                            showLabel={true}
+                          />
+                          <div
+                            className={`font-mono text-sm font-semibold tabular-nums ${
+                              getCoverageVisualState(activeRun.coveragePercent).textColorClass
+                            }`}
+                          >
+                            {activeRun.coveragePercent}% Line Coverage
+                          </div>
                         </div>
                       </div>
 
                       {/* Animated Per-Class Coverage Progress Bar */}
-                      <div className="relative h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                        <motion.div
-                          className={`h-full rounded-full ${
-                            activeRun.coveragePercent >= 75 ? 'bg-emerald-500' : 'bg-amber-500'
-                          }`}
-                          initial={{ width: '0%' }}
-                          animate={{ width: `${activeRun.coveragePercent}%` }}
-                          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
-                        />
-                        <div
-                          title="75% minimum Salesforce code coverage"
-                          className="absolute top-0 bottom-0 left-[75%] w-0.5 bg-slate-900/40 dark:bg-white/50"
-                        />
-                      </div>
+                      <CoverageProgressBar
+                        percent={activeRun.coveragePercent}
+                        label={`${activeRun.testClassName} line coverage`}
+                        heightClass="h-2"
+                        runSeq={executionProgress.lastRunSeq}
+                        isRunning={executionProgress.runningTestFileIds.includes(
+                          activeRun.testFileId
+                        )}
+                      />
                     </div>
 
                     <div className="overflow-x-auto">

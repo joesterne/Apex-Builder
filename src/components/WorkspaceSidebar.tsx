@@ -1,11 +1,38 @@
 import { FileCode2, FlaskConical, FolderOpen, Plus, Trash2, Zap } from 'lucide-react';
-import type { ApexDiagnostic, ApexFile, ApexSymbol } from '../lib/apexTypes';
+import { SfdxSyncWidget } from './SfdxSyncWidget';
+import { StatusBarProblemBadge } from './StatusBarProblemBadge';
+import type {
+  ApexDiagnostic,
+  ApexFile,
+  ApexSymbol,
+  SfdxSyncState,
+  SfdxWorkspaceSyncSummary,
+} from '../lib/apexTypes';
+
+import type { SalesforceConnectionStatus, SalesforceEnvironment } from '../lib/salesforceOAuth';
 
 interface WorkspaceSidebarProps {
   files: ApexFile[];
   activeFileId: string;
   diagnosticsByFile: Record<string, ApexDiagnostic[]>;
   symbols: ApexSymbol[];
+  sfdxSyncState: SfdxSyncState;
+  sfdxSyncSummary: SfdxWorkspaceSyncSummary;
+  sfdxSyncOperation: 'idle' | 'pushing' | 'pulling' | 'checking';
+  sfLiveStatus: SalesforceConnectionStatus | null;
+  sfAuthLoading: boolean;
+  sfAuthError: string | null;
+  sfSelectedEnv: SalesforceEnvironment;
+  sfCustomDomain: string;
+  onChangeSfEnv: (env: SalesforceEnvironment) => void;
+  onChangeSfCustomDomain: (value: string) => void;
+  onConnectSfLive: () => void;
+  onDisconnectSfLive: () => void;
+  onOpenSfSetup: () => void;
+  onSfdxPush: () => void;
+  onSfdxPull: () => void;
+  onSfdxCheckStatus: () => void;
+  onSelectScratchOrg: (alias: string) => void;
   onSelectFile: (fileId: string) => void;
   onDeleteFile: (fileId: string) => void;
   onOpenNewFile: () => void;
@@ -17,6 +44,23 @@ export function WorkspaceSidebar({
   activeFileId,
   diagnosticsByFile,
   symbols,
+  sfdxSyncState,
+  sfdxSyncSummary,
+  sfdxSyncOperation,
+  sfLiveStatus,
+  sfAuthLoading,
+  sfAuthError,
+  sfSelectedEnv,
+  sfCustomDomain,
+  onChangeSfEnv,
+  onChangeSfCustomDomain,
+  onConnectSfLive,
+  onDisconnectSfLive,
+  onOpenSfSetup,
+  onSfdxPush,
+  onSfdxPull,
+  onSfdxCheckStatus,
+  onSelectScratchOrg,
   onSelectFile,
   onDeleteFile,
   onOpenNewFile,
@@ -27,7 +71,7 @@ export function WorkspaceSidebar({
       aria-label="Project Explorer"
       className="w-full lg:w-72 shrink-0 bg-slate-50 dark:bg-slate-900 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
     >
-      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800 shrink-0">
         <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
           <FolderOpen className="w-3.5 h-3.5 text-slate-500" aria-hidden="true" />
           <span>force-app / default</span>
@@ -51,6 +95,7 @@ export function WorkspaceSidebar({
             const diags = diagnosticsByFile[file.id] || [];
             const errorCount = diags.filter((d) => d.severity === 'error').length;
             const warnCount = diags.filter((d) => d.severity === 'warning').length;
+            const syncStatus = sfdxSyncSummary.statusByFileId[file.id] || 'synced';
 
             const Icon =
               file.kind === 'trigger' ? Zap : file.kind === 'test' ? FlaskConical : FileCode2;
@@ -84,16 +129,44 @@ export function WorkspaceSidebar({
                 </button>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {syncStatus !== 'synced' && (
+                    <span
+                      title={
+                        syncStatus === 'conflict'
+                          ? 'SFDX conflict'
+                          : syncStatus === 'local-new'
+                            ? 'New local metadata (pending push)'
+                            : syncStatus === 'local-modified'
+                              ? 'Modified locally (pending push)'
+                              : 'Remote update pending pull'
+                      }
+                      className={`text-[11px] font-mono font-bold ${
+                        syncStatus === 'conflict'
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : syncStatus === 'local-new'
+                            ? 'text-sky-600 dark:text-sky-400'
+                            : syncStatus === 'local-modified'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-sky-600 dark:text-sky-400'
+                      }`}
+                    >
+                      {syncStatus === 'conflict'
+                        ? '!'
+                        : syncStatus === 'local-new'
+                          ? 'A'
+                          : syncStatus === 'local-modified'
+                            ? 'M'
+                            : '↓'}
+                    </span>
+                  )}
+
                   {(errorCount > 0 || warnCount > 0) && (
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    <span className="inline-flex items-center gap-1">
                       {errorCount > 0 && (
-                        <span className="text-red-600 dark:text-red-400 font-semibold">
-                          {errorCount}E
-                        </span>
+                        <StatusBarProblemBadge severity="error" count={errorCount} compact />
                       )}
-                      {errorCount > 0 && warnCount > 0 && ' '}
                       {warnCount > 0 && (
-                        <span className="text-amber-600 dark:text-amber-400">{warnCount}W</span>
+                        <StatusBarProblemBadge severity="warning" count={warnCount} compact />
                       )}
                     </span>
                   )}
@@ -144,6 +217,29 @@ export function WorkspaceSidebar({
           )}
         </div>
       </div>
+
+      {/* SFDX Scratch Org / Live Org Push/Pull Synchronization Widget */}
+      <SfdxSyncWidget
+        syncState={sfdxSyncState}
+        summary={sfdxSyncSummary}
+        operation={sfdxSyncOperation}
+        liveStatus={sfLiveStatus}
+        authLoading={sfAuthLoading}
+        authError={sfAuthError}
+        selectedEnv={sfSelectedEnv}
+        customDomain={sfCustomDomain}
+        onChangeEnv={onChangeSfEnv}
+        onChangeCustomDomain={onChangeSfCustomDomain}
+        onConnectLive={onConnectSfLive}
+        onDisconnectLive={onDisconnectSfLive}
+        onOpenSetup={onOpenSfSetup}
+        onPush={onSfdxPush}
+        onPull={onSfdxPull}
+        onCheckStatus={onSfdxCheckStatus}
+        onSelectScratchOrg={onSelectScratchOrg}
+        onSelectFile={onSelectFile}
+      />
     </aside>
   );
 }
+

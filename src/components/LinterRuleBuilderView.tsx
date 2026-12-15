@@ -8,12 +8,15 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Download,
   Info,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
+  X,
 } from 'lucide-react';
 import {
   AST_NODE_FIELD_SCHEMA,
@@ -23,8 +26,11 @@ import {
 } from '../lib/apexAst';
 import {
   AST_RULE_RECIPES,
+  DEFAULT_CUSTOM_AST_RULES,
   evaluateCustomAstRulesOnFile,
   evaluatePredicate,
+  parseImportedPolicyJson,
+  validateRuleDraft,
 } from '../lib/customLinterRules';
 import type {
   ApexAstNode,
@@ -143,7 +149,7 @@ function AstTreeBranch({
   return (
     <div>
       <div
-        className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-xs cursor-pointer transition-colors ${
+        className={`flex items-center justify-between gap-2 px-2 py-1 rounded text-xs transition-colors ${
           isRuleMatch
             ? 'bg-amber-50 dark:bg-amber-950/40 text-slate-900 dark:text-slate-100'
             : isSelected
@@ -151,18 +157,14 @@ function AstTreeBranch({
               : 'hover:bg-slate-100/80 dark:hover:bg-slate-900 text-slate-700 dark:text-slate-300'
         }`}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
-        onClick={() => onSelectNode(node)}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {hasChildren ? (
             <button
               type="button"
               aria-label={isCollapsed ? `Expand ${node.type}` : `Collapse ${node.type}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleCollapse(node.id);
-              }}
-              className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0"
+              onClick={() => onToggleCollapse(node.id)}
+              className="p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
             >
               {isCollapsed ? (
                 <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -174,20 +176,26 @@ function AstTreeBranch({
             <span className="w-4 shrink-0" aria-hidden="true" />
           )}
 
-          <span
-            className={`font-mono font-semibold shrink-0 ${
-              isRuleMatch
-                ? 'text-amber-700 dark:text-amber-300'
-                : isTargetType
-                  ? 'text-sky-700 dark:text-sky-300'
-                  : 'text-slate-800 dark:text-slate-200'
-            }`}
+          <button
+            type="button"
+            onClick={() => onSelectNode(node)}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
           >
-            {node.type}
-          </span>
-          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
-            {node.label}
-          </span>
+            <span
+              className={`font-mono font-semibold shrink-0 ${
+                isRuleMatch
+                  ? 'text-amber-700 dark:text-amber-300'
+                  : isTargetType
+                    ? 'text-sky-700 dark:text-sky-300'
+                    : 'text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {node.type}
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              {node.label}
+            </span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2 shrink-0 font-mono text-[11px] tabular-nums">
@@ -236,6 +244,9 @@ export function LinterRuleBuilderView({
   const [selectedAstNode, setSelectedAstNode] = useState<ApexAstNode | null>(null);
   const [collapsedAstIds, setCollapsedAstIds] = useState<Set<string>>(() => new Set());
   const [copiedPolicy, setCopiedPolicy] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
+  const [importText, setImportText] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   // Live workspace matches across all enabled rules
   const workspaceRuleMatches = useMemo(() => {
@@ -313,6 +324,7 @@ export function LinterRuleBuilderView({
     draft.targetNodeType === 'CompilationUnit' ? 'ClassDeclaration' : draft.targetNodeType;
   const targetSchema = AST_NODE_FIELD_SCHEMA[resolvedTargetNode] || [];
   const enabledCount = rules.filter((r) => r.enabled).length;
+  const validationErrors = useMemo(() => validateRuleDraft(draft), [draft]);
 
   const handleSelectRuleToEdit = (rule: CustomAstRule) => {
     setEditingRuleId(rule.id);
@@ -423,8 +435,9 @@ export function LinterRuleBuilderView({
   };
 
   const handleSaveRule = (saveAsCopy = false) => {
-    const cleanRuleId = draft.ruleId.trim() || `ORG-STD-${String(rules.length + 1).padStart(3, '0')}`;
-    const cleanName = draft.name.trim() || 'Untitled Custom AST Rule';
+    if (validationErrors.length > 0) return;
+    const cleanRuleId = draft.ruleId.trim();
+    const cleanName = draft.name.trim();
 
     if (editingRuleId && !saveAsCopy) {
       const updated = rules.map((r) =>
@@ -477,6 +490,40 @@ export function LinterRuleBuilderView({
     setTimeout(() => setCopiedPolicy(false), 1800);
   };
 
+  const handleDownloadPolicyJson = () => {
+    const payload = JSON.stringify(rules, null, 2);
+    const blob = new Blob([payload], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'apexforge-custom-ast-rules.json';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportPolicySubmit = (mode: 'merge' | 'replace') => {
+    const res = parseImportedPolicyJson(importText);
+    if (res.error) {
+      setImportError(res.error);
+      return;
+    }
+    setImportError(null);
+    if (mode === 'replace') {
+      onChangeRules(res.rules);
+      if (res.rules[0]) handleSelectRuleToEdit(res.rules[0]);
+    } else {
+      const existingCodes = new Set(rules.map((r) => r.ruleId.toLowerCase()));
+      const uniqueNew = res.rules.filter(
+        (r) => !existingCodes.has(r.ruleId.toLowerCase())
+      );
+      const merged = [...uniqueNew, ...rules];
+      onChangeRules(merged);
+      if (uniqueNew[0]) handleSelectRuleToEdit(uniqueNew[0]);
+    }
+    setIsImportOpen(false);
+    setImportText('');
+  };
+
   const handleToggleAstCollapse = (nodeId: string) => {
     setCollapsedAstIds((prev) => {
       const next = new Set(prev);
@@ -491,6 +538,27 @@ export function LinterRuleBuilderView({
     if (node.type !== 'CompilationUnit') {
       handleTargetNodeChange(node.type);
     }
+  };
+
+  const handleAddPredicateFromAstProperty = (
+    node: ApexAstNode,
+    fieldKey: string,
+    rawVal: unknown
+  ) => {
+    if (node.type === 'CompilationUnit') return;
+    const isBool = typeof rawVal === 'boolean';
+    const isNum = typeof rawVal === 'number';
+    const newPred: AstRulePredicate = {
+      id: `pred-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      field: fieldKey,
+      operator: isBool ? (rawVal ? 'is_true' : 'is_false') : isNum ? 'gt' : 'equals',
+      value: isBool ? String(rawVal) : String(rawVal ?? ''),
+    };
+    setDraft((prev) => ({
+      ...prev,
+      targetNodeType: node.type,
+      predicates: [...prev.predicates.filter((p) => p.field !== fieldKey), newPred],
+    }));
   };
 
   return (
@@ -512,7 +580,7 @@ export function LinterRuleBuilderView({
             <button
               type="button"
               onClick={handleStartNewRule}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5" aria-hidden="true" />
               <span>New Rule</span>
@@ -520,30 +588,109 @@ export function LinterRuleBuilderView({
 
             <button
               type="button"
+              onClick={() => {
+                setIsImportOpen((v) => !v);
+                setImportError(null);
+              }}
+              aria-expanded={isImportOpen}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Import Policy</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadPolicyJson}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Download JSON</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleExportRulesJson}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {copiedPolicy ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
               ) : (
                 <Copy className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>{copiedPolicy ? 'Copied Policy JSON' : 'Export Policy JSON'}</span>
+              <span>{copiedPolicy ? 'Copied Policy JSON' : 'Copy Policy JSON'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
                 onResetRules();
-                setEditingRuleId(null);
+                if (DEFAULT_CUSTOM_AST_RULES[0]) {
+                  handleSelectRuleToEdit(DEFAULT_CUSTOM_AST_RULES[0]);
+                } else {
+                  setEditingRuleId(null);
+                }
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Reset Defaults</span>
             </button>
           </div>
         </div>
+
+        {isImportOpen && (
+          <section
+            aria-label="Import custom AST policy JSON"
+            className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100 uppercase tracking-wider">
+                Import Policy JSON Pack
+              </h2>
+              <button
+                type="button"
+                aria-label="Close import panel"
+                onClick={() => setIsImportOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+            <textarea
+              aria-label="Policy JSON payload"
+              rows={4}
+              value={importText}
+              onChange={(e) => {
+                setImportText(e.target.value);
+                setImportError(null);
+              }}
+              placeholder='[{"ruleId":"TEAM-01","name":"Disallow Without Sharing","targetNodeType":"ClassDeclaration","predicates":[{"field":"sharingMode","operator":"equals","value":"without sharing"}]}]'
+              className="w-full p-2.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100"
+            />
+            {importError && (
+              <p className="text-xs text-rose-600 dark:text-rose-400" role="alert">
+                {importError}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => handleImportPolicySubmit('merge')}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-md"
+              >
+                Merge into Library
+              </button>
+              <button
+                type="button"
+                onClick={() => handleImportPolicySubmit('replace')}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-md"
+              >
+                Replace Library
+              </button>
+            </div>
+          </section>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl">
@@ -1000,11 +1147,18 @@ export function LinterRuleBuilderView({
                             <select
                               aria-label="Predicate operator"
                               value={pred.operator}
-                              onChange={(e) =>
+                              onChange={(e) => {
+                                const nextOp = e.target.value as AstConditionOperator;
                                 handleUpdatePredicate(pred.id, {
-                                  operator: e.target.value as AstConditionOperator,
-                                })
-                              }
+                                  operator: nextOp,
+                                  value:
+                                    nextOp === 'is_true'
+                                      ? 'true'
+                                      : nextOp === 'is_false'
+                                        ? 'false'
+                                        : pred.value,
+                                });
+                              }}
                               className="w-full px-2 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
                             >
                               {OPERATOR_LABELS.map((op) => (
@@ -1064,20 +1218,33 @@ export function LinterRuleBuilderView({
                 />
               </div>
 
+              {validationErrors.length > 0 && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 text-xs text-rose-700 dark:text-rose-300 space-y-1"
+                >
+                  {validationErrors.map((err) => (
+                    <div key={err}>{err}</div>
+                  ))}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 {editingRuleId && (
                   <button
                     type="button"
+                    disabled={validationErrors.length > 0}
                     onClick={() => handleSaveRule(true)}
-                    className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                    className="px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg transition-colors"
                   >
                     Save as New Rule
                   </button>
                 )}
                 <button
                   type="button"
+                  disabled={validationErrors.length > 0}
                   onClick={() => handleSaveRule(false)}
-                  className="px-4 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors"
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-lg transition-colors"
                 >
                   {editingRuleId ? 'Update Rule' : 'Save Rule'}
                 </button>
@@ -1205,13 +1372,27 @@ export function LinterRuleBuilderView({
                       </div>
                       <dl className="divide-y divide-slate-200 dark:divide-slate-800 pt-1">
                         {Object.entries(selectedAstNode.properties).map(([k, v]) => (
-                          <div key={k} className="py-1 flex items-center justify-between gap-2">
-                            <dt className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                              {k}
-                            </dt>
-                            <dd className="font-mono text-[11px] text-slate-900 dark:text-slate-100 truncate max-w-[160px]">
-                              {String(v)}
-                            </dd>
+                          <div key={k} className="py-1.5 flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <dt className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                {k}
+                              </dt>
+                              <dd className="font-mono text-[11px] text-slate-900 dark:text-slate-100 truncate max-w-[155px]">
+                                {String(v)}
+                              </dd>
+                            </div>
+                            {selectedAstNode.type !== 'CompilationUnit' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAddPredicateFromAstProperty(selectedAstNode, k, v)
+                                }
+                                title={`Use ${k} = ${String(v)} as rule predicate`}
+                                className="px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 rounded hover:bg-sky-100 dark:hover:bg-sky-900/60 shrink-0"
+                              >
+                                + Filter
+                              </button>
+                            )}
                           </div>
                         ))}
                       </dl>

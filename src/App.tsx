@@ -40,6 +40,7 @@ import {
   SCRATCH_ORG_PROFILES,
   SFDX_SYNC_STORAGE_KEY,
 } from './lib/sfdxSync';
+import { ALL_NAV_SECTIONS } from './lib/navigationMenu';
 import {
   isTrustedOAuthOrigin,
   type SalesforceConnectionStatus,
@@ -1067,39 +1068,28 @@ export default function App() {
           onNavigate={setActiveSection}
           onRunAllTests={handleRunAllTests}
           isRunningTests={executionProgress.isRunning}
+          problemCount={
+            statusBarProblemCounts.workspaceErrors + statusBarProblemCounts.workspaceWarnings
+          }
+          bulkifyCount={workspaceBulkification.totalFindings}
+          enabledRuleCount={enabledCustomRuleCount}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          compactVsCodeMode={compactVsCodeMode}
+          onToggleCompactMode={() => setCompactVsCodeMode((v) => !v)}
+          onOpenCsvReport={() => setIsCsvReportModalOpen(true)}
+          onOpenSfSetup={() => setIsSfSetupModalOpen(true)}
+          onResetWorkspace={handleResetWorkspace}
+          sfConnected={Boolean(sfLiveStatus?.connected)}
+          sfConfigured={Boolean(sfLiveStatus?.configured)}
         />
 
       {/* Secondary Workspace Toolbar (below Top Bar Contract) */}
       <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          {/* Mobile Section Switcher */}
-          <div className="flex md:hidden items-center gap-1 mr-2 overflow-x-auto max-w-full">
-            {(
-              [
-                ['workbench', 'Workbench'],
-                ['tests', 'Tests'],
-                ['soql', 'SOQL'],
-                ['bulkify', 'Bulkify'],
-                ['triggers', 'Triggers'],
-                ['rules', 'Rules'],
-                ['docs', 'Docs'],
-                ['vscode', 'VS Code'],
-              ] as Array<[AppSection, string]>
-            ).map(([sec, label]) => (
-              <button
-                key={sec}
-                type="button"
-                onClick={() => setActiveSection(sec)}
-                className={`px-2 py-1 rounded text-xs font-medium whitespace-nowrap shrink-0 ${
-                  activeSection === sec
-                    ? 'bg-sky-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          <span className="md:hidden font-semibold text-slate-800 dark:text-slate-200 truncate">
+            {ALL_NAV_SECTIONS.find((item) => item.id === activeSection)?.label ?? 'Workbench'}
+          </span>
 
           <span className="hidden sm:inline font-mono text-slate-600 dark:text-slate-400 truncate max-w-[180px] xl:max-w-[230px]">
             {getSfdxPath(activeFile)}

@@ -2,6 +2,7 @@ export type AppSection =
   | 'workbench'
   | 'tests'
   | 'soql'
+  | 'sosl'
   | 'bulkify'
   | 'rules'
   | 'triggers'
@@ -33,6 +34,12 @@ export const ALL_NAV_SECTIONS: NavSectionItem[] = [
     label: 'SOQL Analyzer',
     description: 'Selectivity audit & custom index DDL advisor',
     primaryDesktop: true,
+  },
+  {
+    id: 'sosl',
+    label: 'SOSL Analyzer',
+    description: 'Cartesian fan-out, search cost & injection audit',
+    primaryDesktop: false,
   },
   {
     id: 'bulkify',

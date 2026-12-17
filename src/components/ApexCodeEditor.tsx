@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import { Check, Code2, X } from 'lucide-react';
 import { tokenizeApexLine } from '../lib/apexHighlighter';
 import type { ApexDiagnostic, ApexFile } from '../lib/apexTypes';
@@ -31,7 +31,7 @@ const TOKEN_CLASSES: Record<string, string> = {
   plain: 'text-slate-800 dark:text-slate-200',
 };
 
-export function ApexCodeEditor({
+export const ApexCodeEditor = memo(function ApexCodeEditor({
   file,
   diagnostics,
   activeLine,
@@ -48,6 +48,7 @@ export function ApexCodeEditor({
   const gutterRef = useRef<HTMLDivElement>(null);
 
   const lines = useMemo(() => file.code.split(/\r?\n/), [file.code]);
+  const tokenizedLines = useMemo(() => lines.map(tokenizeApexLine), [lines]);
   const coveredSet = useMemo(() => new Set(coveredLines), [coveredLines]);
   const uncoveredSet = useMemo(() => new Set(uncoveredLines), [uncoveredLines]);
 
@@ -202,10 +203,9 @@ export function ApexCodeEditor({
             aria-hidden="true"
             className="absolute inset-0 m-0 py-3 px-4 font-mono text-xs leading-6 whitespace-pre overflow-hidden pointer-events-none"
           >
-            {lines.map((line, idx) => {
+            {tokenizedLines.map((tokens, idx) => {
               const lineNum = idx + 1;
               const isFocused = activeLine === lineNum;
-              const tokens = tokenizeApexLine(line);
               return (
                 <div
                   key={lineNum}
@@ -240,4 +240,4 @@ export function ApexCodeEditor({
       </div>
     </div>
   );
-}
+});

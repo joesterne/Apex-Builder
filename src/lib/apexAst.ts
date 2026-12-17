@@ -1,4 +1,7 @@
+import { createFileAnalysisCache } from './fileAnalysisCache';
 import type { ApexAstNode, ApexAstNodeType, ApexFile } from './apexTypes';
+
+const astFileCache = createFileAnalysisCache<ApexAstNode>();
 
 export interface AstFieldDefinition {
   key: string;
@@ -210,6 +213,13 @@ const DATABASE_DML_RE = /\bDatabase\.(insert|update|upsert|delete|undelete|merge
 const METHOD_CALL_RE = /\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/g;
 
 export function parseApexAst(fileOrCode: ApexFile | string, fallbackId = 'snippet'): ApexAstNode {
+  if (typeof fileOrCode !== 'string') {
+    return astFileCache.getOrCompute(fileOrCode, (f) => parseApexAstUncached(f, fallbackId));
+  }
+  return parseApexAstUncached(fileOrCode, fallbackId);
+}
+
+function parseApexAstUncached(fileOrCode: ApexFile | string, fallbackId = 'snippet'): ApexAstNode {
   const code = typeof fileOrCode === 'string' ? fileOrCode : fileOrCode.code;
   const fileId = typeof fileOrCode === 'string' ? fallbackId : fileOrCode.id;
   const fileName = typeof fileOrCode === 'string' ? 'Snippet.cls' : fileOrCode.name;
@@ -568,6 +578,7 @@ export function walkApexAst(
   ancestors: ApexAstNode[] = []
 ): void {
   visitor(node, ancestors);
+  if (node.children.length === 0) return;
   const nextAncestors = [...ancestors, node];
   for (const child of node.children) {
     walkApexAst(child, visitor, nextAncestors);

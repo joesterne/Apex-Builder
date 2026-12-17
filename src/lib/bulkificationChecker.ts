@@ -1,3 +1,4 @@
+import { createFileAnalysisCache } from './fileAnalysisCache';
 import type {
   ApexFile,
   BulkFileStatus,
@@ -5,6 +6,8 @@ import type {
   FileBulkificationReport,
   WorkspaceBulkificationSummary,
 } from './apexTypes';
+
+const bulkificationCache = createFileAnalysisCache<FileBulkificationReport>();
 
 const LOOP_START_PATTERN = /\b(for|while)\s*\(/i;
 const DO_LOOP_PATTERN = /\bdo\s*\{/i;
@@ -79,6 +82,10 @@ function stripCommentsAndStrings(
 }
 
 export function checkFileBulkification(file: ApexFile): FileBulkificationReport {
+  return bulkificationCache.getOrCompute(file, computeFileBulkification);
+}
+
+function computeFileBulkification(file: ApexFile): FileBulkificationReport {
   const findings: BulkificationFinding[] = [];
   const lines = file.code.split(/\r?\n/);
   const isTestFile = file.kind === 'test' || /@isTest/i.test(file.code);

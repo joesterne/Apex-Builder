@@ -6,10 +6,11 @@ import {
   getSectionBadgeText,
 } from './navigationMenu';
 
-test('lists all 8 workbench sections with unique IDs and non-empty labels', () => {
-  assert.equal(ALL_NAV_SECTIONS.length, 8);
+test('lists all 9 workbench sections with unique IDs and non-empty labels', () => {
+  assert.equal(ALL_NAV_SECTIONS.length, 9);
   const ids = new Set(ALL_NAV_SECTIONS.map((item) => item.id));
-  assert.equal(ids.size, 8);
+  assert.equal(ids.size, 9);
+  assert.ok(ids.has('sosl'));
   for (const item of ALL_NAV_SECTIONS) {
     assert.ok(item.label.trim().length > 0);
     assert.ok(item.description.trim().length > 0);

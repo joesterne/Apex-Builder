@@ -1,3 +1,4 @@
+import { countLinesBefore, createFileAnalysisCache } from './fileAnalysisCache';
 import type {
   ApexFile,
   ExtractedSoqlQuery,
@@ -7,6 +8,8 @@ import type {
   SoqlStaticAnalysis,
   SoqlStaticFinding,
 } from './apexTypes';
+
+const soqlFileCache = createFileAnalysisCache<ExtractedSoqlQuery[]>();
 
 const STANDARD_INDEXED_FIELDS = new Set([
   'id',
@@ -44,6 +47,10 @@ export function normalizeSoql(raw: string): string {
 }
 
 export function extractSoqlFromFile(file: ApexFile): ExtractedSoqlQuery[] {
+  return soqlFileCache.getOrCompute(file, computeSoqlFromFile);
+}
+
+function computeSoqlFromFile(file: ApexFile): ExtractedSoqlQuery[] {
   const queries: ExtractedSoqlQuery[] = [];
   const code = file.code;
   const regex = /\[\s*SELECT\b[\s\S]*?\]/gi;
@@ -52,7 +59,7 @@ export function extractSoqlFromFile(file: ApexFile): ExtractedSoqlQuery[] {
 
   while ((match = regex.exec(code)) !== null) {
     const rawBlock = match[0];
-    const line = code.slice(0, match.index).split(/\r?\n/).length;
+    const line = countLinesBefore(code, match.index);
     const cleaned = normalizeSoql(rawBlock);
     const fromMatch = cleaned.match(/\bFROM\s+([A-Za-z_][A-Za-z0-9_]*)/i);
     const sobject = fromMatch ? fromMatch[1] : 'SObject';

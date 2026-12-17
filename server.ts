@@ -880,6 +880,95 @@ In optimizedSoql, return clean, formatted SOQL (without brackets or markdown fen
     }
   });
 
+  // 5. AI-powered SOSL Cartesian Join, Text Search Cost & Input Binding Security Analyzer
+  app.post('/api/apex/analyze-sosl', async (req: Request, res: Response) => {
+    try {
+      const { soslQuery, apexContext } = req.body as {
+        soslQuery?: string;
+        apexContext?: string;
+      };
+
+      if (!soslQuery || typeof soslQuery !== 'string' || !soslQuery.trim()) {
+        res.status(400).json({ error: 'A SOSL query or Apex snippet is required.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const model = 'gemini-4-carbon';
+
+      const prompt = `Analyze this Salesforce SOSL query or Apex search routine for:
+1. Cartesian joins & combinatorial fan-out (unbounded multi-object RETURNING clauses, multi-branch OR wildcards across many SObjects, nested Apex loops over List<List<SObject>> result buckets, excessive parent dot-joins per returned object).
+2. Expensive text searches (IN ALL FIELDS instead of NAME/EMAIL/PHONE FIELDS, leading * or ? wildcards, < 2 non-wildcard character tokens, missing per-object and overall LIMIT, SPELL_CORRECTION latency).
+3. Unsafe user input binding & SOSL injection (unescaped string concatenation in Search.query(), String.escapeSingleQuotes without escaping SOSL metacharacters ?&|!{}[]()^~*:"'+-\\, missing WITH USER_MODE / WITH SECURITY_ENFORCED).
+
+SOSL / Search Input:
+\`\`\`apex
+${soslQuery.trim()}
+\`\`\`
+${apexContext ? `\nSurrounding Apex Class Context:\n\`\`\`apex\n${apexContext.slice(0, 1800)}\n\`\`\`` : ''}`;
+
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          systemInstruction: `You are a Salesforce Security & Search Scalability Architect.
+Return strictly valid JSON matching the requested schema.
+For cartesianRisk and injectionRisk use exactly one of: "Low", "Medium", "High".
+For searchCostTier use exactly one of: "Optimal", "Moderate", "Expensive".
+In optimizedSosl return a bounded, scoped static SOSL query using WITH USER_MODE.
+In safeApexSnippet return secure Apex input sanitization (length guard + reserved SOSL character escaping + static [FIND :cleanTerm ...]) without markdown fences.`,
+          thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              cartesianRisk: { type: Type.STRING },
+              searchCostTier: { type: Type.STRING },
+              injectionRisk: { type: Type.STRING },
+              summaryNote: { type: Type.STRING },
+              cartesianFindings: { type: Type.ARRAY, items: { type: Type.STRING } },
+              expensiveSearchFindings: { type: Type.ARRAY, items: { type: Type.STRING } },
+              bindingSecurityFindings: { type: Type.ARRAY, items: { type: Type.STRING } },
+              optimizedSosl: { type: Type.STRING },
+              safeApexSnippet: { type: Type.STRING },
+            },
+            required: [
+              'cartesianRisk',
+              'searchCostTier',
+              'injectionRisk',
+              'summaryNote',
+              'cartesianFindings',
+              'expensiveSearchFindings',
+              'bindingSecurityFindings',
+              'optimizedSosl',
+              'safeApexSnippet',
+            ],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((response.text || '{}').trim()) as {
+        cartesianRisk: 'Low' | 'Medium' | 'High';
+        searchCostTier: 'Optimal' | 'Moderate' | 'Expensive';
+        injectionRisk: 'Low' | 'Medium' | 'High';
+        summaryNote: string;
+        cartesianFindings: string[];
+        expensiveSearchFindings: string[];
+        bindingSecurityFindings: string[];
+        optimizedSosl: string;
+        safeApexSnippet: string;
+      };
+
+      res.json({
+        ...parsed,
+        modelUsed: model,
+      });
+    } catch (err) {
+      const { status, message } = extractUpstreamErrorMessage(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // Vite middleware in development, static assets in production
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {

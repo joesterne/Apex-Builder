@@ -1,4 +1,5 @@
 import { parseApexAst, walkApexAst } from './apexAst';
+import { createFileAnalysisCache, type FileAnalysisCache } from './fileAnalysisCache';
 import type {
   ApexAstNode,
   ApexDiagnostic,
@@ -8,6 +9,31 @@ import type {
 } from './apexTypes';
 
 export const CUSTOM_RULES_STORAGE_KEY = 'apexforge_custom_ast_rules_v1';
+
+const MAX_REGEX_CACHE = 128;
+const compiledRegexCache = new Map<string, RegExp | null>();
+const customRuleResultsByRuleset = new WeakMap<
+  CustomAstRule[],
+  FileAnalysisCache<ApexDiagnostic[]>
+>();
+
+function getCompiledRegex(pattern: string): RegExp | null {
+  if (compiledRegexCache.has(pattern)) {
+    return compiledRegexCache.get(pattern) ?? null;
+  }
+  let compiled: RegExp | null = null;
+  try {
+    compiled = new RegExp(pattern, 'i');
+  } catch {
+    compiled = null;
+  }
+  if (compiledRegexCache.size >= MAX_REGEX_CACHE) {
+    const firstKey = compiledRegexCache.keys().next().value;
+    if (firstKey !== undefined) compiledRegexCache.delete(firstKey);
+  }
+  compiledRegexCache.set(pattern, compiled);
+  return compiled;
+}
 
 export const DEFAULT_CUSTOM_AST_RULES: CustomAstRule[] = [
   {
@@ -191,12 +217,8 @@ export function evaluatePredicate(node: ApexAstNode, predicate: AstRulePredicate
       return !strActual.toLowerCase().includes(strExpected.toLowerCase());
     case 'matches_regex': {
       if (!strExpected) return false;
-      try {
-        const re = new RegExp(strExpected, 'i');
-        return re.test(strActual);
-      } catch {
-        return false;
-      }
+      const re = getCompiledRegex(strExpected);
+      return re ? re.test(strActual) : false;
     }
     case 'gt': {
       const a = Number(raw);
@@ -212,6 +234,18 @@ export function evaluatePredicate(node: ApexAstNode, predicate: AstRulePredicate
 }
 
 export function evaluateCustomAstRulesOnFile(
+  file: ApexFile,
+  rules: CustomAstRule[]
+): ApexDiagnostic[] {
+  let fileCache = customRuleResultsByRuleset.get(rules);
+  if (!fileCache) {
+    fileCache = createFileAnalysisCache<ApexDiagnostic[]>();
+    customRuleResultsByRuleset.set(rules, fileCache);
+  }
+  return fileCache.getOrCompute(file, (f) => computeCustomAstRulesOnFile(f, rules));
+}
+
+function computeCustomAstRulesOnFile(
   file: ApexFile,
   rules: CustomAstRule[]
 ): ApexDiagnostic[] {

@@ -136,6 +136,15 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
     () => workspaceIndexAudit.filter((item) => item.report.recommendations.length > 0),
     [workspaceIndexAudit]
   );
+  const workspaceQuerySummaries = useMemo(
+    () =>
+      workspaceQueries.map((wq) => ({
+        query: wq,
+        quickStatic: analyzeSoqlStatic(wq.rawSoql),
+      })),
+    [workspaceQueries]
+  );
+
   const selectedWorkspaceQuery: ExtractedSoqlQuery | undefined = useMemo(
     () => workspaceQueries.find((q) => q.id === selectedQueryId),
     [workspaceQueries, selectedQueryId]
@@ -290,8 +299,7 @@ export function SoqlAnalyzerView({ files, onJumpToSource }: SoqlAnalyzerViewProp
                 </div>
               ) : (
                 <div className="divide-y divide-slate-200 dark:divide-slate-800 max-h-56 overflow-y-auto">
-                  {workspaceQueries.map((wq) => {
-                    const quickStatic = analyzeSoqlStatic(wq.rawSoql);
+                  {workspaceQuerySummaries.map(({ query: wq, quickStatic }) => {
                     const isSelected = selectedQueryId === wq.id;
                     return (
                       <div

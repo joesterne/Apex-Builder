@@ -1,22 +1,54 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MotionConfig } from 'motion/react';
-import { FileSpreadsheet, GitBranch, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SlidersHorizontal, Sun } from 'lucide-react';
+import { FileSpreadsheet, GitBranch, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SearchCode, SlidersHorizontal, Sun } from 'lucide-react';
 import { AiAssistantDrawer, type AssistantMode } from './components/AiAssistantDrawer';
 import { ApexCodeEditor } from './components/ApexCodeEditor';
 import { BottomDiagnosticsPanel, type BottomTab } from './components/BottomDiagnosticsPanel';
-import { BulkificationCheckerView } from './components/BulkificationCheckerView';
-import { CsvReportModal } from './components/CsvReportModal';
-import { DocsSearchView } from './components/DocsSearchView';
-import { LinterRuleBuilderView } from './components/LinterRuleBuilderView';
-import { NewFileModal } from './components/NewFileModal';
-import { SalesforceSetupModal } from './components/SalesforceSetupModal';
-import { SoqlAnalyzerView } from './components/SoqlAnalyzerView';
 import { StatusBarProblemBadge } from './components/StatusBarProblemBadge';
-import { TestSuiteView } from './components/TestSuiteView';
 import { TopBar, type AppSection } from './components/TopBar';
-import { TriggerExecutionOrderView } from './components/TriggerExecutionOrderView';
-import { VsCodeSetupView } from './components/VsCodeSetupView';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+
+const BulkificationCheckerView = lazy(() =>
+  import('./components/BulkificationCheckerView').then((m) => ({
+    default: m.BulkificationCheckerView,
+  }))
+);
+const CsvReportModal = lazy(() =>
+  import('./components/CsvReportModal').then((m) => ({ default: m.CsvReportModal }))
+);
+const DocsSearchView = lazy(() =>
+  import('./components/DocsSearchView').then((m) => ({ default: m.DocsSearchView }))
+);
+const LinterRuleBuilderView = lazy(() =>
+  import('./components/LinterRuleBuilderView').then((m) => ({
+    default: m.LinterRuleBuilderView,
+  }))
+);
+const NewFileModal = lazy(() =>
+  import('./components/NewFileModal').then((m) => ({ default: m.NewFileModal }))
+);
+const SalesforceSetupModal = lazy(() =>
+  import('./components/SalesforceSetupModal').then((m) => ({
+    default: m.SalesforceSetupModal,
+  }))
+);
+const SoqlAnalyzerView = lazy(() =>
+  import('./components/SoqlAnalyzerView').then((m) => ({ default: m.SoqlAnalyzerView }))
+);
+const SoslAnalyzerView = lazy(() =>
+  import('./components/SoslAnalyzerView').then((m) => ({ default: m.SoslAnalyzerView }))
+);
+const TestSuiteView = lazy(() =>
+  import('./components/TestSuiteView').then((m) => ({ default: m.TestSuiteView }))
+);
+const TriggerExecutionOrderView = lazy(() =>
+  import('./components/TriggerExecutionOrderView').then((m) => ({
+    default: m.TriggerExecutionOrderView,
+  }))
+);
+const VsCodeSetupView = lazy(() =>
+  import('./components/VsCodeSetupView').then((m) => ({ default: m.VsCodeSetupView }))
+);
 import { analyzeApexFile, extractApexSymbols } from './lib/apexAnalyzer';
 import { formatApexCode, getSfdxPath } from './lib/apexFormatter';
 import { SEED_APEX_FILES } from './lib/apexSeeds';
@@ -49,6 +81,7 @@ import {
   type SalesforceRemoteFileEntry,
 } from './lib/salesforceOAuth';
 import { TRIGGER_RECURSION_SAMPLE_FILES } from './lib/triggerOrderAnalyzer';
+import { SAMPLE_SOSL_SERVICE_FILE } from './lib/soslAnalyzer';
 import type {
   AiGeneratedTestsResponse,
   AiSuggestionResponse,
@@ -65,6 +98,8 @@ const STORAGE_FILES_KEY = 'apexforge_files_v1';
 const STORAGE_ACTIVE_KEY = 'apexforge_active_file_v1';
 const STORAGE_THEME_KEY = 'apexforge_theme_v1';
 const STORAGE_TESTS_KEY = 'apexforge_test_results_v1';
+const EMPTY_DIAGNOSTICS: ApexDiagnostic[] = [];
+const EMPTY_LINES: number[] = [];
 
 function loadInitialFiles(): ApexFile[] {
   try {
@@ -193,15 +228,44 @@ export default function App() {
     }
   }, [theme]);
 
-  // Persist workspace files and active file
+  // Debounced persistence of workspace files & active file ID (with unload flush)
+  const latestFilesPersistRef = useRef<{ files: ApexFile[]; activeId: string }>({
+    files,
+    activeId: activeFile.id,
+  });
+  latestFilesPersistRef.current = { files, activeId: activeFile.id };
+
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_FILES_KEY, JSON.stringify(files));
-      localStorage.setItem(STORAGE_ACTIVE_KEY, activeFile.id);
-    } catch {
-      // Ignore
-    }
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(STORAGE_FILES_KEY, JSON.stringify(files));
+        localStorage.setItem(STORAGE_ACTIVE_KEY, activeFile.id);
+      } catch {
+        // Ignore storage quota errors
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
   }, [files, activeFile.id]);
+
+  useEffect(() => {
+    const flushWorkspaceFiles = () => {
+      try {
+        localStorage.setItem(
+          STORAGE_FILES_KEY,
+          JSON.stringify(latestFilesPersistRef.current.files)
+        );
+        localStorage.setItem(STORAGE_ACTIVE_KEY, latestFilesPersistRef.current.activeId);
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    window.addEventListener('beforeunload', flushWorkspaceFiles);
+    window.addEventListener('pagehide', flushWorkspaceFiles);
+    return () => {
+      window.removeEventListener('beforeunload', flushWorkspaceFiles);
+      window.removeEventListener('pagehide', flushWorkspaceFiles);
+    };
+  }, []);
 
   // Persist test results
   useEffect(() => {
@@ -366,7 +430,7 @@ export default function App() {
     [customAstRules]
   );
 
-  const activeDiagnostics = diagnosticsByFile[activeFile.id] || [];
+  const activeDiagnostics = diagnosticsByFile[activeFile.id] || EMPTY_DIAGNOSTICS;
   const activeSymbols = useMemo(() => extractApexSymbols(activeFile), [activeFile]);
   const workspaceBulkification = useMemo(() => checkWorkspaceBulkification(files), [files]);
   const statusBarProblemCounts = useMemo(
@@ -382,24 +446,33 @@ export default function App() {
   const activeCoverage = useMemo(() => {
     const matchingRun = testResults.find((r) => r.targetFileId === activeFile.id);
     return {
-      covered: matchingRun?.coveredLines || [],
-      uncovered: matchingRun?.uncoveredLines || [],
+      covered: matchingRun?.coveredLines || EMPTY_LINES,
+      uncovered: matchingRun?.uncoveredLines || EMPTY_LINES,
     };
   }, [testResults, activeFile.id]);
 
-  const handleUpdateCode = (nextCode: string) => {
+  const activeFileIdRef = useRef(activeFile.id);
+  activeFileIdRef.current = activeFile.id;
+  const activeCodeRef = useRef(activeFile.code);
+  activeCodeRef.current = activeFile.code;
+
+  const handleUpdateCode = useCallback((nextCode: string) => {
+    const targetId = activeFileIdRef.current;
+    const now = new Date().toISOString();
     setFiles((prev) =>
       prev.map((f) =>
-        f.id === activeFile.id
-          ? { ...f, code: nextCode, updatedAt: new Date().toISOString() }
-          : f
+        f.id === targetId ? { ...f, code: nextCode, updatedAt: now } : f
       )
     );
-  };
+  }, []);
 
-  const handleFormatCode = () => {
-    handleUpdateCode(formatApexCode(activeFile.code));
-  };
+  const handleFormatCode = useCallback(() => {
+    handleUpdateCode(formatApexCode(activeCodeRef.current));
+  }, [handleUpdateCode]);
+
+  const handleDiscardSuggestion = useCallback(() => {
+    setPendingEditorSuggestion(null);
+  }, []);
 
   const handleRunAllTests = () => {
     if (executionProgress.isRunning) return;
@@ -578,12 +651,21 @@ export default function App() {
     }
   };
 
-  const handleApplySuggestion = () => {
-    const codeToApply = pendingEditorSuggestion?.suggestedCode || suggestion?.suggestedCode;
+  const suggestionCodeRef = useRef<{
+    pending?: string;
+    ai?: string;
+  }>({});
+  suggestionCodeRef.current = {
+    pending: pendingEditorSuggestion?.suggestedCode,
+    ai: suggestion?.suggestedCode,
+  };
+
+  const handleApplySuggestion = useCallback(() => {
+    const codeToApply = suggestionCodeRef.current.pending || suggestionCodeRef.current.ai;
     if (!codeToApply) return;
     handleUpdateCode(codeToApply);
     setPendingEditorSuggestion(null);
-  };
+  }, [handleUpdateCode]);
 
   const handleApplyGeneratedTests = (overrideData?: AiGeneratedTestsResponse, targetFile?: ApexFile) => {
     const data = overrideData || generatedTests;
@@ -1060,6 +1142,16 @@ export default function App() {
     });
   };
 
+  const handleAddSampleSoslFile = () => {
+    setFiles((prev) => {
+      const exists = prev.some(
+        (f) => f.name.toLowerCase() === SAMPLE_SOSL_SERVICE_FILE.name.toLowerCase()
+      );
+      if (exists) return prev;
+      return [...prev, SAMPLE_SOSL_SERVICE_FILE];
+    });
+  };
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen lg:h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 lg:overflow-hidden">
@@ -1117,6 +1209,21 @@ export default function App() {
         </div>
 
         <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              setActiveSection((prev) => (prev === 'sosl' ? 'workbench' : 'sosl'))
+            }
+            className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              activeSection === 'sosl'
+                ? 'bg-sky-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+            }`}
+          >
+            <SearchCode className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>SOSL Analyzer</span>
+          </button>
+
           <button
             type="button"
             onClick={() =>
@@ -1306,7 +1413,7 @@ export default function App() {
               onChangeCode={handleUpdateCode}
               onFormatCode={handleFormatCode}
               onApplySuggestion={handleApplySuggestion}
-              onDiscardSuggestion={() => setPendingEditorSuggestion(null)}
+              onDiscardSuggestion={handleDiscardSuggestion}
             />
 
             <BottomDiagnosticsPanel
@@ -1358,165 +1465,199 @@ export default function App() {
         </div>
       )}
 
-      {activeSection === 'tests' && (
-        <TestSuiteView
-          files={files}
-          testResults={testResults}
-          executionProgress={executionProgress}
-          isGeneratingTests={aiLoading}
-          onRunSingleTest={handleRunSingleTest}
-          onRunAllTests={handleRunAllTests}
-          onOpenInEditor={(id) => {
-            setActiveFileId(id);
-            setActiveSection('workbench');
-          }}
-          onGenerateTestsForTarget={handleGenerateTestsFromSuiteView}
-          onSaveStubAndRun={handleSaveStubAndRun}
-          onEnhanceStubWithAi={handleEnhanceStubWithAi}
-          onExportCsvReport={() => {
-            const csv = buildWorkspaceMetricsCsv(files, diagnosticsByFile, testResults);
-            const stamp = new Date().toISOString().slice(0, 10);
-            triggerCsvDownload(`apexforge-workspace-metrics-${stamp}.csv`, csv);
-          }}
-        />
-      )}
+      {activeSection !== 'workbench' && (
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center p-8 text-xs text-slate-500 dark:text-slate-400">
+              Loading view...
+            </div>
+          }
+        >
+          {activeSection === 'tests' && (
+            <TestSuiteView
+              files={files}
+              testResults={testResults}
+              executionProgress={executionProgress}
+              isGeneratingTests={aiLoading}
+              onRunSingleTest={handleRunSingleTest}
+              onRunAllTests={handleRunAllTests}
+              onOpenInEditor={(id) => {
+                setActiveFileId(id);
+                setActiveSection('workbench');
+              }}
+              onGenerateTestsForTarget={handleGenerateTestsFromSuiteView}
+              onSaveStubAndRun={handleSaveStubAndRun}
+              onEnhanceStubWithAi={handleEnhanceStubWithAi}
+              onExportCsvReport={() => {
+                const csv = buildWorkspaceMetricsCsv(files, diagnosticsByFile, testResults);
+                const stamp = new Date().toISOString().slice(0, 10);
+                triggerCsvDownload(`apexforge-workspace-metrics-${stamp}.csv`, csv);
+              }}
+            />
+          )}
 
-      {activeSection === 'soql' && (
-        <SoqlAnalyzerView
-          files={files}
-          onJumpToSource={(fileId, line) => {
-            setActiveFileId(fileId);
-            setActiveLine(line);
-            setActiveSection('workbench');
-          }}
-        />
-      )}
+          {activeSection === 'soql' && (
+            <SoqlAnalyzerView
+              files={files}
+              onJumpToSource={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setActiveSection('workbench');
+              }}
+            />
+          )}
 
-      {activeSection === 'bulkify' && (
-        <BulkificationCheckerView
-          files={files}
-          summary={workspaceBulkification}
-          onJumpToSource={(fileId, line) => {
-            setActiveFileId(fileId);
-            setActiveLine(line);
-            setActiveSection('workbench');
-            setPendingEditorSuggestion(null);
-          }}
-          onBulkifyFileWithAi={handleBulkifyFileWithAi}
-          onSaveChunkingFiles={(utilityFile, testFile) => {
-            let nextFiles = [...files];
-            const upsertFile = (incoming: ApexFile) => {
-              const idx = nextFiles.findIndex(
-                (f) => f.name.toLowerCase() === incoming.name.toLowerCase()
-              );
-              if (idx >= 0) {
-                const updated: ApexFile = {
-                  ...nextFiles[idx],
-                  code: incoming.code,
-                  targetFileId: incoming.targetFileId ?? nextFiles[idx].targetFileId,
-                  updatedAt: incoming.updatedAt,
+          {activeSection === 'sosl' && (
+            <SoslAnalyzerView
+              files={files}
+              onJumpToSource={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setActiveSection('workbench');
+              }}
+              onAddSampleSoslFile={handleAddSampleSoslFile}
+            />
+          )}
+
+          {activeSection === 'bulkify' && (
+            <BulkificationCheckerView
+              files={files}
+              summary={workspaceBulkification}
+              onJumpToSource={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setActiveSection('workbench');
+                setPendingEditorSuggestion(null);
+              }}
+              onBulkifyFileWithAi={handleBulkifyFileWithAi}
+              onSaveChunkingFiles={(utilityFile, testFile) => {
+                let nextFiles = [...files];
+                const upsertFile = (incoming: ApexFile) => {
+                  const idx = nextFiles.findIndex(
+                    (f) => f.name.toLowerCase() === incoming.name.toLowerCase()
+                  );
+                  if (idx >= 0) {
+                    const updated: ApexFile = {
+                      ...nextFiles[idx],
+                      code: incoming.code,
+                      targetFileId: incoming.targetFileId ?? nextFiles[idx].targetFileId,
+                      updatedAt: incoming.updatedAt,
+                    };
+                    nextFiles[idx] = updated;
+                    return updated;
+                  }
+                  nextFiles.push(incoming);
+                  return incoming;
                 };
-                nextFiles[idx] = updated;
-                return updated;
-              }
-              nextFiles.push(incoming);
-              return incoming;
-            };
 
-            const savedUtility = upsertFile(utilityFile);
-            const savedTest = testFile
-              ? upsertFile({ ...testFile, targetFileId: savedUtility.id })
-              : undefined;
+                const savedUtility = upsertFile(utilityFile);
+                const savedTest = testFile
+                  ? upsertFile({ ...testFile, targetFileId: savedUtility.id })
+                  : undefined;
 
-            setFiles(nextFiles);
-            setActiveFileId(savedUtility.id);
-            if (savedTest) {
-              const runResult = runApexTestSuite(savedTest, nextFiles);
-              setTestResults((prev) => [
-                runResult,
-                ...prev.filter((r) => r.testFileId !== savedTest.id),
-              ]);
-            }
-          }}
-        />
+                setFiles(nextFiles);
+                setActiveFileId(savedUtility.id);
+                if (savedTest) {
+                  const runResult = runApexTestSuite(savedTest, nextFiles);
+                  setTestResults((prev) => [
+                    runResult,
+                    ...prev.filter((r) => r.testFileId !== savedTest.id),
+                  ]);
+                }
+              }}
+            />
+          )}
+
+          {activeSection === 'rules' && (
+            <LinterRuleBuilderView
+              files={files}
+              rules={customAstRules}
+              onChangeRules={setCustomAstRules}
+              onResetRules={() => setCustomAstRules(DEFAULT_CUSTOM_AST_RULES)}
+              onJumpToSource={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setActiveSection('workbench');
+                setBottomTab('problems');
+                setPendingEditorSuggestion(null);
+              }}
+            />
+          )}
+
+          {activeSection === 'triggers' && (
+            <TriggerExecutionOrderView
+              files={files}
+              onJumpToSource={(fileId, line) => {
+                setActiveFileId(fileId);
+                setActiveLine(line);
+                setActiveSection('workbench');
+                setPendingEditorSuggestion(null);
+              }}
+              onLoadRecursionSample={handleLoadTriggerRecursionSample}
+            />
+          )}
+
+          {activeSection === 'docs' && <DocsSearchView activeFile={activeFile} />}
+
+          {activeSection === 'vscode' && (
+            <VsCodeSetupView
+              files={files}
+              compactVsCodeMode={compactVsCodeMode}
+              onToggleCompactMode={() => setCompactVsCodeMode((v) => !v)}
+              onReturnToWorkbench={() => setActiveSection('workbench')}
+            />
+          )}
+        </Suspense>
       )}
 
-      {activeSection === 'rules' && (
-        <LinterRuleBuilderView
-          files={files}
-          rules={customAstRules}
-          onChangeRules={setCustomAstRules}
-          onResetRules={() => setCustomAstRules(DEFAULT_CUSTOM_AST_RULES)}
-          onJumpToSource={(fileId, line) => {
-            setActiveFileId(fileId);
-            setActiveLine(line);
-            setActiveSection('workbench');
-            setBottomTab('problems');
-            setPendingEditorSuggestion(null);
-          }}
-        />
+      {isNewFileModalOpen && (
+        <Suspense fallback={null}>
+          <NewFileModal
+            isOpen={isNewFileModalOpen}
+            existingFiles={files}
+            onClose={() => setIsNewFileModalOpen(false)}
+            onCreate={handleCreateFile}
+          />
+        </Suspense>
       )}
 
-      {activeSection === 'triggers' && (
-        <TriggerExecutionOrderView
-          files={files}
-          onJumpToSource={(fileId, line) => {
-            setActiveFileId(fileId);
-            setActiveLine(line);
-            setActiveSection('workbench');
-            setPendingEditorSuggestion(null);
-          }}
-          onLoadRecursionSample={handleLoadTriggerRecursionSample}
-        />
+      {isCsvReportModalOpen && (
+        <Suspense fallback={null}>
+          <CsvReportModal
+            isOpen={isCsvReportModalOpen}
+            files={files}
+            diagnosticsByFile={diagnosticsByFile}
+            testResults={testResults}
+            onClose={() => setIsCsvReportModalOpen(false)}
+          />
+        </Suspense>
       )}
 
-      {activeSection === 'docs' && <DocsSearchView activeFile={activeFile} />}
-
-      {activeSection === 'vscode' && (
-        <VsCodeSetupView
-          files={files}
-          compactVsCodeMode={compactVsCodeMode}
-          onToggleCompactMode={() => setCompactVsCodeMode((v) => !v)}
-          onReturnToWorkbench={() => setActiveSection('workbench')}
-        />
+      {isSfSetupModalOpen && (
+        <Suspense fallback={null}>
+          <SalesforceSetupModal
+            isOpen={isSfSetupModalOpen}
+            liveStatus={sfLiveStatus}
+            selectedEnv={sfSelectedEnv}
+            customDomain={sfCustomDomain}
+            authLoading={sfAuthLoading}
+            authError={sfAuthError}
+            onChangeEnv={(env) => {
+              setSfSelectedEnv(env);
+              setSfAuthError(null);
+            }}
+            onChangeCustomDomain={(val) => {
+              setSfCustomDomain(val);
+              setSfAuthError(null);
+            }}
+            onSaveCredentials={handleSaveSfCredentials}
+            onClearCredentials={handleClearSfCredentials}
+            onConnectLive={handleConnectSfLive}
+            onDisconnectLive={handleDisconnectSfLive}
+            onClose={() => setIsSfSetupModalOpen(false)}
+          />
+        </Suspense>
       )}
-
-      <NewFileModal
-        isOpen={isNewFileModalOpen}
-        existingFiles={files}
-        onClose={() => setIsNewFileModalOpen(false)}
-        onCreate={handleCreateFile}
-      />
-
-      <CsvReportModal
-        isOpen={isCsvReportModalOpen}
-        files={files}
-        diagnosticsByFile={diagnosticsByFile}
-        testResults={testResults}
-        onClose={() => setIsCsvReportModalOpen(false)}
-      />
-
-      <SalesforceSetupModal
-        isOpen={isSfSetupModalOpen}
-        liveStatus={sfLiveStatus}
-        selectedEnv={sfSelectedEnv}
-        customDomain={sfCustomDomain}
-        authLoading={sfAuthLoading}
-        authError={sfAuthError}
-        onChangeEnv={(env) => {
-          setSfSelectedEnv(env);
-          setSfAuthError(null);
-        }}
-        onChangeCustomDomain={(val) => {
-          setSfCustomDomain(val);
-          setSfAuthError(null);
-        }}
-        onSaveCredentials={handleSaveSfCredentials}
-        onClearCredentials={handleClearSfCredentials}
-        onConnectLive={handleConnectSfLive}
-        onDisconnectLive={handleDisconnectSfLive}
-        onClose={() => setIsSfSetupModalOpen(false)}
-      />
       </div>
     </MotionConfig>
   );

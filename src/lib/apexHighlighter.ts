@@ -35,30 +35,55 @@ const SOQL_KEYWORDS = new Set([
   'USER_MODE', 'SYSTEM_MODE', 'SECURITY_ENFORCED', 'NULLS', 'FIRST', 'LAST'
 ]);
 
+const APEX_TOKEN_PATTERN =
+  /(\/\/.*$|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[^\w'@/\s]+|\s+)/g;
+
+const MAX_TOKEN_LINE_CACHE = 2500;
+const LINE_TOKEN_CACHE = new Map<string, ApexToken[]>();
+
 export function tokenizeApexLine(line: string): ApexToken[] {
+  const cached = LINE_TOKEN_CACHE.get(line);
+  if (cached) {
+    return cached;
+  }
+
   const tokens: ApexToken[] = [];
-  const pattern = /(\/\/.*$|\/\*[\s\S]*?\*\/|'(?:\\.|[^'\\])*'|@[A-Za-z_][A-Za-z0-9_]*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[^\w'@/\s]+|\s+)/g;
+  APEX_TOKEN_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
 
-  while ((match = pattern.exec(line)) !== null) {
+  while ((match = APEX_TOKEN_PATTERN.exec(line)) !== null) {
     const text = match[0];
-    if (text.startsWith('//') || text.startsWith('/*')) {
+    const ch0 = text.charCodeAt(0);
+    if (ch0 === 47 /* '/' */ && (text.charCodeAt(1) === 47 || text.charCodeAt(1) === 42)) {
       tokens.push({ text, type: 'comment' });
-    } else if (text.startsWith("'")) {
+    } else if (ch0 === 39 /* "'" */) {
       tokens.push({ text, type: 'string' });
-    } else if (text.startsWith('@')) {
+    } else if (ch0 === 64 /* '@' */) {
       tokens.push({ text, type: 'annotation' });
-    } else if (/^\d/.test(text)) {
+    } else if (ch0 >= 48 && ch0 <= 57 /* '0'-'9' */) {
       tokens.push({ text, type: 'number' });
-    } else if (SOQL_KEYWORDS.has(text.toUpperCase()) && text === text.toUpperCase()) {
-      tokens.push({ text, type: 'soql' });
-    } else if (APEX_KEYWORDS.has(text.toLowerCase())) {
-      tokens.push({ text, type: 'keyword' });
-    } else if (APEX_TYPES.has(text)) {
-      tokens.push({ text, type: 'type' });
     } else {
-      tokens.push({ text, type: 'plain' });
+      const upper = text.toUpperCase();
+      if (SOQL_KEYWORDS.has(upper) && text === upper) {
+        tokens.push({ text, type: 'soql' });
+      } else if (APEX_KEYWORDS.has(text.toLowerCase())) {
+        tokens.push({ text, type: 'keyword' });
+      } else if (APEX_TYPES.has(text)) {
+        tokens.push({ text, type: 'type' });
+      } else {
+        tokens.push({ text, type: 'plain' });
+      }
     }
+  }
+
+  if (line.length <= 512) {
+    if (LINE_TOKEN_CACHE.size >= MAX_TOKEN_LINE_CACHE) {
+      const firstKey = LINE_TOKEN_CACHE.keys().next().value;
+      if (firstKey !== undefined) {
+        LINE_TOKEN_CACHE.delete(firstKey);
+      }
+    }
+    LINE_TOKEN_CACHE.set(line, tokens);
   }
 
   return tokens;

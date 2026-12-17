@@ -164,6 +164,22 @@ export interface SoqlAiAnalysisResponse {
   modelUsed: string;
 }
 
+export type SoslSearchCostTier = 'Optimal' | 'Moderate' | 'Expensive';
+export type SoslRiskLevel = 'Low' | 'Medium' | 'High';
+
+export interface SoslAiAnalysisResponse {
+  cartesianRisk: SoslRiskLevel;
+  searchCostTier: SoslSearchCostTier;
+  injectionRisk: SoslRiskLevel;
+  summaryNote: string;
+  cartesianFindings: string[];
+  expensiveSearchFindings: string[];
+  bindingSecurityFindings: string[];
+  optimizedSosl: string;
+  safeApexSnippet: string;
+  modelUsed: string;
+}
+
 export type BulkificationCategory =
   | 'dml-in-loop'
   | 'soql-in-loop'

@@ -1,4 +1,8 @@
+import { createFileAnalysisCache } from './fileAnalysisCache';
 import type { ApexDiagnostic, ApexFile, ApexSymbol } from './apexTypes';
+
+const diagnosticsCache = createFileAnalysisCache<ApexDiagnostic[]>();
+const symbolsCache = createFileAnalysisCache<ApexSymbol[]>();
 
 const LOOP_PATTERN = /\b(for|while)\s*\(/i;
 const DO_LOOP_PATTERN = /\bdo\s*\{/i;
@@ -69,6 +73,10 @@ function stripCommentsAndStrings(line: string, inBlockComment: boolean): { clean
 }
 
 export function analyzeApexFile(file: ApexFile): ApexDiagnostic[] {
+  return diagnosticsCache.getOrCompute(file, computeApexDiagnostics);
+}
+
+function computeApexDiagnostics(file: ApexFile): ApexDiagnostic[] {
   const diagnostics: ApexDiagnostic[] = [];
   const lines = file.code.split(/\r?\n/);
 
@@ -296,6 +304,10 @@ export function analyzeApexFile(file: ApexFile): ApexDiagnostic[] {
 }
 
 export function extractApexSymbols(file: ApexFile): ApexSymbol[] {
+  return symbolsCache.getOrCompute(file, computeApexSymbols);
+}
+
+function computeApexSymbols(file: ApexFile): ApexSymbol[] {
   const symbols: ApexSymbol[] = [];
   const lines = file.code.split(/\r?\n/);
 

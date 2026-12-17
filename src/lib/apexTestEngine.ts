@@ -91,8 +91,9 @@ function computeExecutableLines(code: string): number[] {
     }
     if (trimmed.startsWith('//')) return;
     if (/^[{}]+$/.test(trimmed)) return;
-    if (/^(public|private|global)\s+(?:with|without|inherited)?\s*sharing\s+class\b/i.test(trimmed)) return;
-    if (/^private\s+static\s+final\b/i.test(trimmed)) return;
+    if (/^@\w+/i.test(trimmed)) return;
+    if (/^(public|private|global)\s+(?:(?:with|without|inherited)\s+sharing\s+)?class\b/i.test(trimmed)) return;
+    if (/^(public|private|global)\s+static\s+final\b/i.test(trimmed)) return;
     if (/^public\s+class\s+\w+\s+extends\s+Exception/i.test(trimmed)) return;
     executable.push(idx + 1);
   });
@@ -110,23 +111,49 @@ function findInvokedMethods(testBody: string, targetClassName: string): string[]
   return Array.from(invoked);
 }
 
-function findMethodLineSpan(code: string, methodName: string): { start: number; end: number } | null {
+function findMethodLineSpans(code: string, methodName: string): Array<{ start: number; end: number }> {
   const lines = code.split(/\r?\n/);
-  const sigRegex = new RegExp(`\\b${methodName}\\s*\\(`);
+  const declPrefixRegex = new RegExp(
+    `^\\s*(?:public|private|global|protected|static|override|virtual|testMethod)\\b.*\\b${methodName}\\s*\\(`
+  );
+  const ctorRegex = new RegExp(`^\\s*(?:public|private|global|protected)\\s+${methodName}\\s*\\(`);
+  const spans: Array<{ start: number; end: number }> = [];
+
   for (let i = 0; i < lines.length; i++) {
-    if (sigRegex.test(lines[i]) && lines[i].includes('{')) {
-      let depth = 0;
-      for (let j = i; j < lines.length; j++) {
-        depth += (lines[j].match(/\{/g) || []).length;
-        depth -= (lines[j].match(/\}/g) || []).length;
-        if (depth <= 0) {
-          return { start: i + 1, end: j + 1 };
-        }
-      }
-      return { start: i + 1, end: lines.length };
+    const trimmed = lines[i].trim();
+    if (!declPrefixRegex.test(trimmed) && !ctorRegex.test(trimmed)) {
+      continue;
     }
+
+    let openBraceLine = -1;
+    for (let k = i; k < Math.min(lines.length, i + 8); k++) {
+      if (lines[k].includes('{')) {
+        openBraceLine = k;
+        break;
+      }
+      if (lines[k].includes(';')) {
+        break;
+      }
+    }
+    if (openBraceLine === -1) {
+      continue;
+    }
+
+    let depth = 0;
+    let endLine = lines.length;
+    for (let j = openBraceLine; j < lines.length; j++) {
+      depth += (lines[j].match(/\{/g) || []).length;
+      depth -= (lines[j].match(/\}/g) || []).length;
+      if (depth <= 0) {
+        endLine = j + 1;
+        break;
+      }
+    }
+    spans.push({ start: i + 1, end: endLine });
+    i = endLine - 1;
   }
-  return null;
+
+  return spans;
 }
 
 export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[]): ApexTestRunResult {
@@ -186,18 +213,40 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
     let trippedDmlLoop = false;
 
     if (targetFile) {
-      for (const invokedName of invokedTargetMethods) {
-        const span = findMethodLineSpan(targetFile.code, invokedName);
-        if (span) {
+      const codeLines = targetFile.code.split(/\r?\n/);
+      const seenMethodSpans = new Set<string>();
+      const queue = [...invokedTargetMethods];
+
+      while (queue.length > 0) {
+        const invokedName = queue.shift()!;
+        const spans = findMethodLineSpans(targetFile.code, invokedName);
+        for (const span of spans) {
+          const spanKey = `${span.start}:${span.end}`;
+          if (seenMethodSpans.has(spanKey)) continue;
+          seenMethodSpans.add(spanKey);
+
           for (const lineNum of executableLines) {
             if (lineNum >= span.start && lineNum <= span.end) {
               coveredSet.add(lineNum);
             }
           }
-          const methodSlice = targetFile.code
-            .split(/\r?\n/)
-            .slice(span.start - 1, span.end)
-            .join('\n');
+          const methodSlice = codeLines.slice(span.start - 1, span.end).join('\n');
+
+          // Follow one-hop calls to internal helpers/overloads inside the same target class
+          const internalCallRegex = /(?:^|[^.\w])([A-Za-z_][A-Za-z0-9_]*)\s*\(/gm;
+          let internalMatch: RegExpExecArray | null;
+          while ((internalMatch = internalCallRegex.exec(methodSlice)) !== null) {
+            const callee = internalMatch[1];
+            if (
+              callee !== invokedName &&
+              !/^(if|for|while|switch|catch|return|new|assert|String|Integer|Date|Math|List|Map|Set)$/i.test(
+                callee
+              ) &&
+              findMethodLineSpans(targetFile.code, callee).length > 0
+            ) {
+              queue.push(callee);
+            }
+          }
 
           const staticSoql = (methodSlice.match(/\[\s*SELECT\b/gi) || []).length;
           const staticDml = (methodSlice.match(/^\s*(?:insert|update|upsert|delete|merge)\b/gim) || []).length;

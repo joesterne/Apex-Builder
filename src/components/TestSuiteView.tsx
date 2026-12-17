@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Check, Download, FlaskConical, Loader2, Play, ShieldCheck, Wand2 } from 'lucide-react';
 import { CoverageProgressBar, CoveragePulseIndicator } from './CoverageProgressBar';
+import { TestDataFactoryPanel } from './TestDataFactoryPanel';
+import { TestDurationChart } from './TestDurationChart';
 import { TestStubGeneratorPanel } from './TestStubGeneratorPanel';
 import { computeSuiteProgressMetrics, getCoverageVisualState } from '../lib/testRunnerProgress';
 import { detectIntegrationPatterns } from '../lib/testStubGenerator';
@@ -17,11 +19,16 @@ interface TestSuiteViewProps {
   onOpenInEditor: (fileId: string) => void;
   onGenerateTestsForTarget: (targetFileId: string) => void;
   onSaveStubAndRun: (stubFile: ApexFile, optionalTargetFile?: ApexFile) => string | void;
+  onSaveFactoryFiles: (
+    factoryFile: ApexFile,
+    testFile?: ApexFile,
+    openInEditor?: boolean
+  ) => string | void;
   onEnhanceStubWithAi: (targetFile: ApexFile, focusPrompt: string) => void;
   onExportCsvReport: () => void;
 }
 
-type TestSuiteTab = 'runs' | 'stubs';
+type TestSuiteTab = 'runs' | 'stubs' | 'factory';
 
 export function TestSuiteView({
   files,
@@ -33,6 +40,7 @@ export function TestSuiteView({
   onOpenInEditor,
   onGenerateTestsForTarget,
   onSaveStubAndRun,
+  onSaveFactoryFiles,
   onEnhanceStubWithAi,
   onExportCsvReport,
 }: TestSuiteViewProps) {
@@ -269,6 +277,18 @@ export function TestSuiteView({
           >
             HttpCalloutMock & QueryLocator Stubs ({integrationCount} detected)
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('factory')}
+            className={`pb-2.5 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'factory'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            Test Data Factory
+          </button>
         </div>
 
         {activeTab === 'stubs' ? (
@@ -290,9 +310,35 @@ export function TestSuiteView({
               onEnhanceStubWithAi={onEnhanceStubWithAi}
             />
           </motion.div>
+        ) : activeTab === 'factory' ? (
+          <motion.div
+            key="factory-tab"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <TestDataFactoryPanel
+              existingFiles={files}
+              onSaveFactoryAndRun={(factoryFile, testFile) => {
+                const savedTestId = onSaveFactoryFiles(factoryFile, testFile, false);
+                setSelectedRunId(savedTestId || testFile.id);
+                setActiveTab('runs');
+              }}
+              onSaveFactoryOnly={(factoryFile, openInEditor) =>
+                onSaveFactoryFiles(factoryFile, undefined, openInEditor)
+              }
+            />
+          </motion.div>
         ) : (
-          /* Test Classes & Target Generator Grid */
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="space-y-6">
+            <TestDurationChart
+              testResults={testResults}
+              selectedRunId={activeRun?.testFileId || selectedRunId}
+              onSelectTestClass={(testFileId) => setSelectedRunId(testFileId)}
+            />
+
+            {/* Test Classes & Target Generator Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-5 space-y-4">
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                 <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -656,6 +702,7 @@ export function TestSuiteView({
                 </motion.div>
               )}
             </div>
+          </div>
           </div>
         )}
       </div>

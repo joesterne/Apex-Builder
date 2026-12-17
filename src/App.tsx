@@ -783,6 +783,62 @@ export default function App() {
     return savedStub.id;
   };
 
+  const handleSaveFactoryFiles = (
+    factoryFile: ApexFile,
+    testFile?: ApexFile,
+    openInEditor?: boolean
+  ) => {
+    let nextFiles = [...files];
+    const upsertByFileName = (incoming: ApexFile): ApexFile => {
+      const idx = nextFiles.findIndex(
+        (f) => f.name.toLowerCase() === incoming.name.toLowerCase()
+      );
+      if (idx >= 0) {
+        const updated: ApexFile = {
+          ...nextFiles[idx],
+          code: incoming.code,
+          kind: incoming.kind,
+          targetFileId: incoming.targetFileId ?? nextFiles[idx].targetFileId,
+          updatedAt: incoming.updatedAt,
+        };
+        nextFiles[idx] = updated;
+        return updated;
+      }
+      nextFiles.push(incoming);
+      return incoming;
+    };
+
+    const savedFactory = upsertByFileName(factoryFile);
+    let savedTestId: string | undefined;
+
+    if (testFile) {
+      const savedTest = upsertByFileName({
+        ...testFile,
+        targetFileId: savedFactory.id,
+      });
+      savedTestId = savedTest.id;
+      setFiles(nextFiles);
+      const runResult = runApexTestSuite(savedTest, nextFiles);
+      setTestResults((prev) => [
+        runResult,
+        ...prev.filter((r) => r.testFileId !== savedTest.id),
+      ]);
+      setExecutionProgress((prev) => ({
+        ...prev,
+        isRunning: false,
+        lastRunSeq: prev.lastRunSeq + 1,
+      }));
+      return savedTestId;
+    }
+
+    setFiles(nextFiles);
+    if (openInEditor) {
+      setActiveFileId(savedFactory.id);
+      setActiveSection('workbench');
+    }
+    return savedFactory.id;
+  };
+
   const handleEnhanceStubWithAi = async (targetFile: ApexFile, focusPrompt: string) => {
     const data = await handleRequestGenerateTests(focusPrompt, targetFile);
     if (data) {
@@ -1487,6 +1543,7 @@ export default function App() {
               }}
               onGenerateTestsForTarget={handleGenerateTestsFromSuiteView}
               onSaveStubAndRun={handleSaveStubAndRun}
+              onSaveFactoryFiles={handleSaveFactoryFiles}
               onEnhanceStubWithAi={handleEnhanceStubWithAi}
               onExportCsvReport={() => {
                 const csv = buildWorkspaceMetricsCsv(files, diagnosticsByFile, testResults);

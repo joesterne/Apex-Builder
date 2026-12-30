@@ -94,32 +94,55 @@ export async function salesforceApiFetch(opts: RefreshableCallOptions): Promise<
   return resp;
 }
 
+export interface PullLiveMetadataOptions {
+  search?: string;
+  type?: 'all' | 'classes' | 'triggers';
+}
+
+export interface SalesforceApexLogEntry {
+  id: string;
+  operation: string;
+  status: string;
+  logLength: number;
+  startTime: string;
+  rawLog?: string;
+}
+
 export async function pullLiveApexMetadata(
   sessionId: string,
-  session: SalesforceSessionEntry
+  session: SalesforceSessionEntry,
+  options?: PullLiveMetadataOptions
 ): Promise<SalesforceRemoteFileEntry[]> {
   const apiVer = session.apiVersion || '62.0';
+  const typeFilter = options?.type || 'all';
+  const searchFilter = (options?.search || '').trim().replace(/[^A-Za-z0-9_]/g, '');
+  const namePredicate = searchFilter ? ` AND Name LIKE '%${searchFilter}%'` : '';
+
   const classQuery = encodeURIComponent(
-    'SELECT Id, Name, Body, ApiVersion, LastModifiedDate, LastModifiedBy.Name, LengthWithoutComments FROM ApexClass WHERE NamespacePrefix = null ORDER BY LastModifiedDate DESC LIMIT 40'
+    `SELECT Id, Name, Body, ApiVersion, LastModifiedDate, LastModifiedBy.Name, LengthWithoutComments FROM ApexClass WHERE NamespacePrefix = null${namePredicate} ORDER BY LastModifiedDate DESC LIMIT 100`
   );
   const triggerQuery = encodeURIComponent(
-    'SELECT Id, Name, Body, ApiVersion, LastModifiedDate, LastModifiedBy.Name FROM ApexTrigger WHERE NamespacePrefix = null ORDER BY LastModifiedDate DESC LIMIT 20'
+    `SELECT Id, Name, Body, ApiVersion, LastModifiedDate, LastModifiedBy.Name FROM ApexTrigger WHERE NamespacePrefix = null${namePredicate} ORDER BY LastModifiedDate DESC LIMIT 50`
   );
 
   const [classRes, triggerRes] = await Promise.all([
-    salesforceApiFetch({
-      sessionId,
-      session,
-      path: `/services/data/v${apiVer}/tooling/query/?q=${classQuery}`,
-    }),
-    salesforceApiFetch({
-      sessionId,
-      session,
-      path: `/services/data/v${apiVer}/tooling/query/?q=${triggerQuery}`,
-    }),
+    typeFilter === 'triggers'
+      ? Promise.resolve(null)
+      : salesforceApiFetch({
+          sessionId,
+          session,
+          path: `/services/data/v${apiVer}/tooling/query/?q=${classQuery}`,
+        }),
+    typeFilter === 'classes'
+      ? Promise.resolve(null)
+      : salesforceApiFetch({
+          sessionId,
+          session,
+          path: `/services/data/v${apiVer}/tooling/query/?q=${triggerQuery}`,
+        }),
   ]);
 
-  if (!classRes.ok) {
+  if (classRes && !classRes.ok) {
     const errText = await classRes.text();
     throw new Error(`Failed to query ApexClass records (${classRes.status}): ${errText.slice(0, 200)}`);
   }
@@ -134,10 +157,13 @@ export async function pullLiveApexMetadata(
     LengthWithoutComments?: number;
   }
 
-  const classJson = (await classRes.json()) as { records?: ToolingQueryRecord[] };
-  const triggerJson = triggerRes.ok
-    ? ((await triggerRes.json()) as { records?: ToolingQueryRecord[] })
+  const classJson = classRes
+    ? ((await classRes.json()) as { records?: ToolingQueryRecord[] })
     : { records: [] };
+  const triggerJson =
+    triggerRes && triggerRes.ok
+      ? ((await triggerRes.json()) as { records?: ToolingQueryRecord[] })
+      : { records: [] };
 
   const entries: SalesforceRemoteFileEntry[] = [];
 
@@ -171,6 +197,57 @@ export async function pullLiveApexMetadata(
   return entries;
 }
 
+export async function pullLiveApexLogs(
+  sessionId: string,
+  session: SalesforceSessionEntry
+): Promise<SalesforceApexLogEntry[]> {
+  const apiVer = session.apiVersion || '62.0';
+  const logQuery = encodeURIComponent(
+    'SELECT Id, Operation, Status, LogLength, StartTime FROM ApexLog ORDER BY StartTime DESC LIMIT 6'
+  );
+  const res = await salesforceApiFetch({
+    sessionId,
+    session,
+    path: `/services/data/v${apiVer}/tooling/query/?q=${logQuery}`,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Failed to query ApexLog records (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const json = (await res.json()) as {
+    records?: Array<{
+      Id: string;
+      Operation?: string;
+      Status?: string;
+      LogLength?: number;
+      StartTime?: string;
+    }>;
+  };
+
+  const logs: SalesforceApexLogEntry[] = (json.records || []).map((rec) => ({
+    id: rec.Id,
+    operation: rec.Operation || 'Apex Execution',
+    status: rec.Status || 'Success',
+    logLength: rec.LogLength || 0,
+    startTime: rec.StartTime || new Date().toISOString(),
+  }));
+
+  if (logs.length > 0) {
+    const bodyRes = await salesforceApiFetch({
+      sessionId,
+      session,
+      path: `/services/data/v${apiVer}/tooling/sobjects/ApexLog/${logs[0].id}/Body`,
+    });
+    if (bodyRes.ok) {
+      logs[0].rawLog = await bodyRes.text();
+    }
+  }
+
+  return logs;
+}
+
 function stripApexExtension(fileName: string): string {
   return fileName.replace(/\.(cls|trigger|apex)$/i, '');
 }
@@ -182,10 +259,12 @@ function sanitizeSoqlStringLiteral(value: string): string {
 export async function deployLiveApexMetadata(
   sessionId: string,
   session: SalesforceSessionEntry,
-  filesToDeploy: Array<{ name: string; kind: 'class' | 'trigger' | 'test'; code: string }>
+  filesToDeploy: Array<{ name: string; kind: 'class' | 'trigger' | 'test'; code: string }>,
+  options?: { checkOnly?: boolean }
 ): Promise<SalesforceDeployResponse> {
   const apiVer = session.apiVersion || '62.0';
-  const batch = filesToDeploy.slice(0, 15);
+  const checkOnly = Boolean(options?.checkOnly);
+  const batch = filesToDeploy.slice(0, 25);
   const results: SalesforceDeployFileResult[] = [];
   const compilerErrors: Array<{ fileName: string; line: number; problem: string }> = [];
 
@@ -364,7 +443,7 @@ export async function deployLiveApexMetadata(
       path: `/services/data/v${apiVer}/tooling/sobjects/ContainerAsyncRequest`,
       body: {
         MetadataContainerId: containerId,
-        IsCheckOnly: false,
+        IsCheckOnly: checkOnly,
       },
     });
 

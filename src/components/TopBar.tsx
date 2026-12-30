@@ -28,6 +28,7 @@ import {
   getSectionBadgeText,
   type AppSection,
 } from '../lib/navigationMenu';
+import { PWAInstallButton } from './PWAInstallControls';
 
 export type { AppSection };
 
@@ -333,6 +334,12 @@ export function TopBar({
                       {theme === 'dark' ? 'Dark' : 'Light'}
                     </span>
                   </button>
+
+                  <PWAInstallButton
+                    variant="menu"
+                    onOpenLocalSetup={() => handleSelectSection('vscode')}
+                    onAfterTrigger={() => setIsMenuOpen(false)}
+                  />
                 </div>
 
                 <button

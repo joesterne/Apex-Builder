@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import express from 'express';
 import type { Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
@@ -26,7 +27,7 @@ import {
   saveSalesforceSession,
   setRuntimeSalesforceConfig,
 } from './server/salesforceOAuth.ts';
-import { deployLiveApexMetadata, pullLiveApexMetadata } from './server/salesforceTooling.ts';
+import { deployLiveApexMetadata, pullLiveApexLogs, pullLiveApexMetadata } from './server/salesforceTooling.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +59,7 @@ function extractUpstreamErrorMessage(err: unknown): { status: number; message: s
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   // Trust Nginx reverse proxy (X-Forwarded-Proto: https) so Secure SameSite=None cookies work inside the iframe
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '2mb' }));
@@ -407,8 +409,12 @@ async function startServer() {
       return;
     }
 
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rawType = typeof req.query.type === 'string' ? req.query.type : 'all';
+    const type = rawType === 'classes' || rawType === 'triggers' ? rawType : 'all';
+
     try {
-      const files = await pullLiveApexMetadata(sid, session);
+      const files = await pullLiveApexMetadata(sid, session, { search, type });
       res.json({
         files,
         env: session.env,
@@ -419,6 +425,23 @@ async function startServer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to pull Apex metadata from Salesforce org.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/salesforce/logs', async (req: Request, res: Response) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'No active Salesforce org session. Connect Sandbox or Production first.' });
+      return;
+    }
+
+    try {
+      const logs = await pullLiveApexLogs(sid, session);
+      res.json({ logs });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to retrieve ApexLog entries from Salesforce org.';
       res.status(500).json({ error: msg });
     }
   });
@@ -439,8 +462,9 @@ async function startServer() {
       return;
     }
 
-    const { files } = req.body as {
+    const { files, checkOnly } = req.body as {
       files?: Array<{ name?: string; kind?: string; code?: string }>;
+      checkOnly?: boolean;
     };
     if (!Array.isArray(files) || files.length === 0) {
       res.status(400).json({ error: 'Provide at least one Apex file to deploy.' });
@@ -467,7 +491,9 @@ async function startServer() {
     }
 
     try {
-      const deployResult = await deployLiveApexMetadata(sid, session, sanitizedFiles);
+      const deployResult = await deployLiveApexMetadata(sid, session, sanitizedFiles, {
+        checkOnly: Boolean(checkOnly),
+      });
       res.json(deployResult);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Salesforce Tooling API deploy failed.';
@@ -971,9 +997,14 @@ In safeApexSnippet return secure Apex input sanitization (length guard + reserve
 
   // Vite middleware in development, static assets in production
   const isProd = process.env.NODE_ENV === 'production';
+  const disableHmr = process.env.DISABLE_HMR === 'true';
   if (!isProd) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        ...(disableHmr ? { hmr: false } : {}),
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -991,8 +1022,9 @@ In safeApexSnippet return secure Apex input sanitization (length guard + reserve
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`ApexForge server listening on http://0.0.0.0:${port}`);
+  const host = process.env.HOST || '0.0.0.0';
+  httpServer.listen(port, host, () => {
+    console.log(`ApexForge server listening on http://${host}:${port}`);
   });
 }
 

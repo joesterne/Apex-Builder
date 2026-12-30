@@ -2,11 +2,12 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { MotionConfig } from 'motion/react';
 import { FileSpreadsheet, GitBranch, Layers, Moon, PanelLeftClose, PanelLeftOpen, RotateCcw, SearchCode, SlidersHorizontal, Sun } from 'lucide-react';
 import { AiAssistantDrawer, type AssistantMode } from './components/AiAssistantDrawer';
-import { ApexCodeEditor } from './components/ApexCodeEditor';
+import { ApexCodeEditor, type ExternalDiffTarget } from './components/ApexCodeEditor';
 import { BottomDiagnosticsPanel, type BottomTab } from './components/BottomDiagnosticsPanel';
 import { StatusBarProblemBadge } from './components/StatusBarProblemBadge';
 import { TopBar, type AppSection } from './components/TopBar';
 import { WorkspaceSidebar } from './components/WorkspaceSidebar';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallControls';
 
 const BulkificationCheckerView = lazy(() =>
   import('./components/BulkificationCheckerView').then((m) => ({
@@ -26,6 +27,11 @@ const LinterRuleBuilderView = lazy(() =>
 );
 const NewFileModal = lazy(() =>
   import('./components/NewFileModal').then((m) => ({ default: m.NewFileModal }))
+);
+const OrgMetadataSyncModal = lazy(() =>
+  import('./components/OrgMetadataSyncModal').then((m) => ({
+    default: m.OrgMetadataSyncModal,
+  }))
 );
 const SalesforceSetupModal = lazy(() =>
   import('./components/SalesforceSetupModal').then((m) => ({
@@ -62,9 +68,12 @@ import {
   loadSavedCustomAstRules,
 } from './lib/customLinterRules';
 import { summarizeStatusBarProblemCounts } from './lib/diagnosticsSignals';
+import { closeTabInList, openTabInList } from './lib/editorDiffAndFixes';
 import {
   applyPullToWorkspace,
   applyPushToSyncState,
+  applySelectivePullToWorkspace,
+  applySelectivePushToSyncState,
   computeWorkspaceSyncSummary,
   createInitialSfdxSyncState,
   loadSavedSfdxSyncState,
@@ -91,6 +100,7 @@ import type {
   BulkificationFinding,
   CustomAstRule,
   SfdxSyncState,
+  SfdxTrackedChangeItem,
   TestExecutionProgress,
 } from './lib/apexTypes';
 
@@ -147,9 +157,14 @@ export default function App() {
     return false;
   });
 
+  const [openTabIds, setOpenTabIds] = useState<string[]>(() => [
+    activeFileId || SEED_APEX_FILES[0].id,
+  ]);
+  const [externalEditorDiff, setExternalEditorDiff] = useState<ExternalDiffTarget | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [isNewFileModalOpen, setIsNewFileModalOpen] = useState(false);
   const [isCsvReportModalOpen, setIsCsvReportModalOpen] = useState(false);
+  const [isSyncReviewModalOpen, setIsSyncReviewModalOpen] = useState(false);
   const [customAstRules, setCustomAstRules] = useState<CustomAstRule[]>(loadSavedCustomAstRules);
   const [sfdxSyncState, setSfdxSyncState] = useState<SfdxSyncState>(() =>
     loadSavedSfdxSyncState(SEED_APEX_FILES)
@@ -211,6 +226,55 @@ export default function App() {
   const activeFile = useMemo(
     () => files.find((f) => f.id === activeFileId) || files[0],
     [files, activeFileId]
+  );
+
+  // Ensure activeFile is always present in open tabs and remove deleted files from tab list
+  useEffect(() => {
+    setOpenTabIds((prev) => {
+      const validIds = new Set(files.map((f) => f.id));
+      const filtered = prev.filter((id) => validIds.has(id));
+      const withActive = openTabInList(filtered, activeFile.id);
+      if (withActive.length === prev.length && withActive.every((v, i) => v === prev[i])) {
+        return prev;
+      }
+      return withActive;
+    });
+  }, [files, activeFile.id]);
+
+  const openEditorFiles = useMemo(() => {
+    const map = new Map(files.map((f) => [f.id, f]));
+    const resolved = openTabIds
+      .map((id) => map.get(id))
+      .filter((f): f is ApexFile => Boolean(f));
+    return resolved.length > 0 ? resolved : [activeFile];
+  }, [files, openTabIds, activeFile]);
+
+  const selectEditorFile = useCallback((fileId: string, line: number | null = null) => {
+    setActiveFileId(fileId);
+    setOpenTabIds((prev) => openTabInList(prev, fileId));
+    setActiveLine(line);
+    setPendingEditorSuggestion(null);
+    setExternalEditorDiff(null);
+  }, []);
+
+  const handleCloseEditorTab = useCallback(
+    (closingId: string) => {
+      const allIds = files.map((f) => f.id);
+      const { nextOpenIds, nextActiveId } = closeTabInList(
+        openTabIds,
+        closingId,
+        activeFile.id,
+        allIds
+      );
+      setOpenTabIds(nextOpenIds);
+      if (nextActiveId !== activeFile.id) {
+        setActiveFileId(nextActiveId);
+        setActiveLine(null);
+        setPendingEditorSuggestion(null);
+        setExternalEditorDiff(null);
+      }
+    },
+    [files, openTabIds, activeFile.id]
   );
 
   // Sync dark class on <html>
@@ -315,10 +379,16 @@ export default function App() {
 
   const refreshLiveMetadataDiff = async (
     statusOverride?: SalesforceConnectionStatus,
-    filesOverride?: ApexFile[]
+    filesOverride?: ApexFile[],
+    search?: string,
+    type?: 'all' | 'classes' | 'triggers'
   ) => {
     const activeFiles = filesOverride || files;
-    const res = await fetch('/api/salesforce/metadata', { credentials: 'include' });
+    const qs = new URLSearchParams();
+    if (search?.trim()) qs.set('search', search.trim());
+    if (type && type !== 'all') qs.set('type', type);
+    const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await fetch(`/api/salesforce/metadata${queryStr}`, { credentials: 'include' });
     const data = (await res.json()) as {
       files?: SalesforceRemoteFileEntry[];
       instanceUrl?: string;
@@ -340,6 +410,25 @@ export default function App() {
     });
     setSfdxSyncState(nextSyncState);
     return { nextSyncState, remoteFiles: data.files };
+  };
+
+  const handleFetchLiveApexLogs = async () => {
+    const res = await fetch('/api/salesforce/logs', { credentials: 'include' });
+    const data = (await res.json()) as {
+      logs?: Array<{
+        id: string;
+        operation: string;
+        status: string;
+        logLength: number;
+        startTime: string;
+        rawLog?: string;
+      }>;
+      error?: string;
+    };
+    if (!res.ok || !data.logs) {
+      throw new Error(data.error || 'Failed to fetch live Apex logs.');
+    }
+    return data.logs;
   };
 
   const fetchSalesforceAuthStatus = async (): Promise<SalesforceConnectionStatus | null> => {
@@ -444,12 +533,18 @@ export default function App() {
 
   // Line coverage for the currently viewed source file from latest test results
   const activeCoverage = useMemo(() => {
-    const matchingRun = testResults.find((r) => r.targetFileId === activeFile.id);
+    const matchingRun = testResults.find(
+      (r) =>
+        r.targetFileId === activeFile.id ||
+        (r.targetFileName && r.targetFileName.toLowerCase() === activeFile.name.toLowerCase())
+    );
     return {
+      run: matchingRun || null,
       covered: matchingRun?.coveredLines || EMPTY_LINES,
       uncovered: matchingRun?.uncoveredLines || EMPTY_LINES,
+      counts: matchingRun?.lineExecutionCounts,
     };
-  }, [testResults, activeFile.id]);
+  }, [testResults, activeFile.id, activeFile.name]);
 
   const activeFileIdRef = useRef(activeFile.id);
   activeFileIdRef.current = activeFile.id;
@@ -999,10 +1094,15 @@ export default function App() {
     }));
   };
 
-  const handleSfdxPush = async () => {
+  const handleSfdxPush = async (selectedFileNames?: string[], checkOnly = false) => {
     if (sfdxSyncOperation !== 'idle') return;
     if (sfLiveStatus?.connected) {
+      const nameFilter =
+        selectedFileNames && selectedFileNames.length > 0
+          ? new Set(selectedFileNames.map((n) => n.toLowerCase()))
+          : null;
       const filesToDeploy = [...sfdxSyncSummary.conflictItems, ...sfdxSyncSummary.pushItems]
+        .filter((item) => !nameFilter || nameFilter.has(item.fileName.toLowerCase()))
         .map((item) => files.find((f) => f.id === item.fileId))
         .filter((f): f is ApexFile => Boolean(f));
       if (filesToDeploy.length === 0) return;
@@ -1016,6 +1116,7 @@ export default function App() {
           credentials: 'include',
           body: JSON.stringify({
             files: filesToDeploy.map((f) => ({ name: f.name, kind: f.kind, code: f.code })),
+            checkOnly,
           }),
         });
         const data = (await res.json()) as SalesforceDeployResponse & { error?: string };
@@ -1024,10 +1125,17 @@ export default function App() {
         }
 
         if (data.success) {
-          setSfdxSyncState((prev) => ({
-            ...applyPushToSyncState(files, prev),
-            lastActionSummary: `Deployed ${data.deployedCount} Apex file${data.deployedCount === 1 ? '' : 's'} live to ${prev.scratchOrgAlias}`,
-          }));
+          if (checkOnly) {
+            setSfdxSyncState((prev) => ({
+              ...prev,
+              lastActionSummary: `Validation passed (CheckOnly) for ${data.deployedCount} Apex file${data.deployedCount === 1 ? '' : 's'} against ${prev.scratchOrgAlias}`,
+            }));
+          } else {
+            setSfdxSyncState((prev) => ({
+              ...applySelectivePushToSyncState(files, prev, selectedFileNames),
+              lastActionSummary: `Deployed ${data.deployedCount} Apex file${data.deployedCount === 1 ? '' : 's'} live to ${prev.scratchOrgAlias}`,
+            }));
+          }
         } else {
           const errDetail =
             data.compilerErrors[0]
@@ -1054,30 +1162,39 @@ export default function App() {
     }
     const filesSnapshot = files;
     sfdxSyncTimerRef.current = window.setTimeout(() => {
-      setSfdxSyncState((prev) => applyPushToSyncState(filesSnapshot, prev));
+      if (checkOnly) {
+        const count = selectedFileNames?.length || sfdxSyncSummary.pushItems.length;
+        setSfdxSyncState((prev) => ({
+          ...prev,
+          lastCheckedAt: new Date().toISOString(),
+          lastActionSummary: `Dry-run validation passed for ${count} file${count === 1 ? '' : 's'} against ${prev.scratchOrgAlias}`,
+        }));
+      } else {
+        setSfdxSyncState((prev) =>
+          applySelectivePushToSyncState(filesSnapshot, prev, selectedFileNames)
+        );
+      }
       setSfdxSyncOperation('idle');
       sfdxSyncTimerRef.current = null;
-    }, 380);
+    }, 320);
   };
 
-  const handleSfdxPull = async () => {
+  const handleSfdxPull = async (selectedFileNames?: string[]) => {
     if (sfdxSyncOperation !== 'idle') return;
     if (sfLiveStatus?.connected) {
       setSfdxSyncOperation('pulling');
       setSfAuthError(null);
       try {
         const { nextSyncState } = await refreshLiveMetadataDiff(sfLiveStatus, files);
-        const { nextFiles, nextSyncState: appliedState, pulledCount } = applyPullToWorkspace(
-          files,
-          nextSyncState
-        );
+        const { nextFiles, nextSyncState: appliedState, pulledCount } =
+          applySelectivePullToWorkspace(files, nextSyncState, selectedFileNames);
         setFiles(nextFiles);
         setSfdxSyncState({
           ...appliedState,
           lastActionSummary:
             pulledCount > 0
               ? `Retrieved ${pulledCount} Apex file${pulledCount === 1 ? '' : 's'} from ${appliedState.scratchOrgAlias}`
-              : `Live org ${appliedState.scratchOrgAlias} has no newer Apex changes`,
+              : `Live org ${appliedState.scratchOrgAlias} has no matching remote changes`,
         });
       } catch (err) {
         setSfAuthError(err instanceof Error ? err.message : 'Live Salesforce retrieve failed.');
@@ -1094,21 +1211,28 @@ export default function App() {
     const filesSnapshot = files;
     const syncSnapshot = sfdxSyncState;
     sfdxSyncTimerRef.current = window.setTimeout(() => {
-      const { nextFiles, nextSyncState } = applyPullToWorkspace(filesSnapshot, syncSnapshot);
+      const { nextFiles, nextSyncState } = applySelectivePullToWorkspace(
+        filesSnapshot,
+        syncSnapshot,
+        selectedFileNames
+      );
       setFiles(nextFiles);
       setSfdxSyncState(nextSyncState);
       setSfdxSyncOperation('idle');
       sfdxSyncTimerRef.current = null;
-    }, 380);
+    }, 320);
   };
 
-  const handleSfdxCheckStatus = async () => {
+  const handleSfdxCheckStatus = async (
+    search?: string,
+    type?: 'all' | 'classes' | 'triggers'
+  ) => {
     if (sfdxSyncOperation !== 'idle') return;
     if (sfLiveStatus?.connected) {
       setSfdxSyncOperation('checking');
       setSfAuthError(null);
       try {
-        await refreshLiveMetadataDiff(sfLiveStatus, files);
+        await refreshLiveMetadataDiff(sfLiveStatus, files, search, type);
       } catch (err) {
         setSfAuthError(err instanceof Error ? err.message : 'Live metadata diff check failed.');
       } finally {
@@ -1141,8 +1265,80 @@ export default function App() {
       });
       setSfdxSyncOperation('idle');
       sfdxSyncTimerRef.current = null;
-    }, 320);
+    }, 300);
   };
+
+  const handleCompareTrackedDiff = useCallback(
+    (item: SfdxTrackedChangeItem) => {
+      setActiveSection('workbench');
+      const localMatch = files.find(
+        (f) => f.id === item.fileId || f.name.toLowerCase() === item.fileName.toLowerCase()
+      );
+      const remoteMatch = sfdxSyncState.remotePending.find(
+        (r) => r.fileName.toLowerCase() === item.fileName.toLowerCase()
+      );
+      const baseline = localMatch ? sfdxSyncState.baselines[localMatch.id] : undefined;
+
+      if (localMatch) {
+        selectEditorFile(localMatch.id, null);
+        if (remoteMatch) {
+          setExternalEditorDiff({
+            leftLabel: `${localMatch.name} (Local Editor)`,
+            rightLabel: `${remoteMatch.fileName} (Org Remote by ${remoteMatch.author})`,
+            leftCode: localMatch.code,
+            rightCode: remoteMatch.code,
+            applyLabel: `Accept Org Version`,
+            onApplyRight: () => {
+              const { nextFiles, nextSyncState } = applySelectivePullToWorkspace(
+                files,
+                sfdxSyncState,
+                [remoteMatch.fileName]
+              );
+              setFiles(nextFiles);
+              setSfdxSyncState(nextSyncState);
+              setExternalEditorDiff(null);
+            },
+          });
+          return;
+        }
+        if (baseline?.baselineCode !== undefined) {
+          setExternalEditorDiff({
+            leftLabel: `${localMatch.name} (Local Editor)`,
+            rightLabel: `${localMatch.name} (${sfdxSyncState.scratchOrgAlias} Baseline)`,
+            leftCode: localMatch.code,
+            rightCode: baseline.baselineCode,
+            applyLabel: 'Revert to Org Baseline',
+            onApplyRight: () => {
+              handleUpdateCode(baseline.baselineCode!);
+              setExternalEditorDiff(null);
+            },
+          });
+          return;
+        }
+      }
+
+      if (remoteMatch) {
+        setExternalEditorDiff({
+          leftLabel: `${remoteMatch.fileName} (Not in local workspace)`,
+          rightLabel: `${remoteMatch.fileName} (${sfdxSyncState.scratchOrgAlias} Remote)`,
+          leftCode: '',
+          rightCode: remoteMatch.code,
+          applyLabel: `Pull ${remoteMatch.fileName}`,
+          onApplyRight: () => {
+            const { nextFiles, nextSyncState } = applySelectivePullToWorkspace(
+              files,
+              sfdxSyncState,
+              [remoteMatch.fileName]
+            );
+            setFiles(nextFiles);
+            setSfdxSyncState(nextSyncState);
+            setExternalEditorDiff(null);
+          },
+        });
+      }
+    },
+    [files, sfdxSyncState, selectEditorFile, handleUpdateCode]
+  );
 
   const handleSelectScratchOrg = (alias: string) => {
     const profile = SCRATCH_ORG_PROFILES.find((o) => o.alias === alias);
@@ -1175,6 +1371,8 @@ export default function App() {
     });
     setFiles(SEED_APEX_FILES);
     setActiveFileId(SEED_APEX_FILES[0].id);
+    setOpenTabIds([SEED_APEX_FILES[0].id]);
+    setExternalEditorDiff(null);
     setSfdxSyncState(createInitialSfdxSyncState(SEED_APEX_FILES));
     setPendingEditorSuggestion(null);
     setSuggestion(null);
@@ -1233,13 +1431,13 @@ export default function App() {
         />
 
       {/* Secondary Workspace Toolbar (below Top Bar Contract) */}
-      <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
+      <div className="flex flex-wrap 2xl:flex-nowrap items-center justify-between gap-2 px-4 sm:px-6 py-2 bg-slate-100/80 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-xs shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span className="md:hidden font-semibold text-slate-800 dark:text-slate-200 truncate">
             {ALL_NAV_SECTIONS.find((item) => item.id === activeSection)?.label ?? 'Workbench'}
           </span>
 
-          <span className="hidden sm:inline font-mono text-slate-600 dark:text-slate-400 truncate max-w-[180px] xl:max-w-[230px]">
+          <span className="hidden sm:inline font-mono text-slate-600 dark:text-slate-400 truncate max-w-[140px] xl:max-w-[155px] 2xl:max-w-[220px]">
             {getSfdxPath(activeFile)}
           </span>
 
@@ -1264,7 +1462,7 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap 2xl:flex-nowrap items-center gap-1 min-w-0 max-w-full">
           <button
             type="button"
             onClick={() =>
@@ -1348,7 +1546,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setCompactVsCodeMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded transition-colors whitespace-nowrap"
+            className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 rounded transition-colors whitespace-nowrap"
           >
             {compactVsCodeMode ? (
               <PanelLeftOpen className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1357,6 +1555,11 @@ export default function App() {
             )}
             <span>{compactVsCodeMode ? 'Standalone View' : 'VS Code Compact'}</span>
           </button>
+
+          <PWAInstallButton
+            variant="toolbar"
+            onOpenLocalSetup={() => setActiveSection('vscode')}
+          />
 
           <button
             type="button"
@@ -1411,15 +1614,13 @@ export default function App() {
               onConnectSfLive={handleConnectSfLive}
               onDisconnectSfLive={handleDisconnectSfLive}
               onOpenSfSetup={() => setIsSfSetupModalOpen(true)}
-              onSfdxPush={handleSfdxPush}
-              onSfdxPull={handleSfdxPull}
-              onSfdxCheckStatus={handleSfdxCheckStatus}
+              onOpenSyncReview={() => setIsSyncReviewModalOpen(true)}
+              onCompareTrackedDiff={handleCompareTrackedDiff}
+              onSfdxPush={() => void handleSfdxPush()}
+              onSfdxPull={() => void handleSfdxPull()}
+              onSfdxCheckStatus={() => void handleSfdxCheckStatus()}
               onSelectScratchOrg={handleSelectScratchOrg}
-              onSelectFile={(id) => {
-                setActiveFileId(id);
-                setActiveLine(null);
-                setPendingEditorSuggestion(null);
-              }}
+              onSelectFile={(id) => selectEditorFile(id, null)}
               onDeleteFile={handleDeleteFile}
               onOpenNewFile={() => setIsNewFileModalOpen(true)}
               onJumpToLine={(line) => setActiveLine(line)}
@@ -1436,11 +1637,7 @@ export default function App() {
                 <select
                   id="compact-file-select"
                   value={activeFile.id}
-                  onChange={(e) => {
-                    setActiveFileId(e.target.value);
-                    setActiveLine(null);
-                    setPendingEditorSuggestion(null);
-                  }}
+                  onChange={(e) => selectEditorFile(e.target.value, null)}
                   className="px-2.5 py-1 text-xs font-mono bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-md"
                 >
                   {files.map((f) => (
@@ -1461,31 +1658,45 @@ export default function App() {
 
             <ApexCodeEditor
               file={activeFile}
+              openFiles={openEditorFiles}
+              allFiles={files}
+              syncStatusByFileId={sfdxSyncSummary.statusByFileId}
+              baselineCodeForFile={sfdxSyncState.baselines[activeFile.id]?.baselineCode}
+              baselineLabel={`${sfdxSyncState.scratchOrgAlias} Baseline`}
+              externalDiff={externalEditorDiff}
               diagnostics={activeDiagnostics}
               activeLine={activeLine}
               coveredLines={activeCoverage.covered}
               uncoveredLines={activeCoverage.uncovered}
+              lineExecutionCounts={activeCoverage.counts}
+              coverageRun={activeCoverage.run}
               pendingSuggestion={pendingEditorSuggestion}
+              onSelectTab={(id) => selectEditorFile(id, null)}
+              onCloseTab={handleCloseEditorTab}
+              onOpenNewFile={() => setIsNewFileModalOpen(true)}
+              onClearExternalDiff={() => setExternalEditorDiff(null)}
+              onFixWithAi={handleFixWithAi}
               onChangeCode={handleUpdateCode}
               onFormatCode={handleFormatCode}
               onApplySuggestion={handleApplySuggestion}
               onDiscardSuggestion={handleDiscardSuggestion}
+              onJumpToLine={(line) => setActiveLine(line)}
+              onRunTests={handleRunAllTests}
             />
 
             <BottomDiagnosticsPanel
               activeTab={bottomTab}
               onChangeTab={setBottomTab}
               activeFile={activeFile}
+              workspaceFiles={files}
               diagnostics={activeDiagnostics}
               latestTestResults={testResults}
               executionProgress={executionProgress}
               workspaceBulkification={workspaceBulkification}
+              sfConnected={Boolean(sfLiveStatus?.connected)}
+              onFetchLiveLogs={handleFetchLiveApexLogs}
               onJumpToLine={(line) => setActiveLine(line)}
-              onJumpToFileLine={(fileId, line) => {
-                setActiveFileId(fileId);
-                setActiveLine(line);
-                setPendingEditorSuggestion(null);
-              }}
+              onJumpToFileLine={(fileId, line) => selectEditorFile(fileId, line)}
               onOpenFullBulkificationView={() => setActiveSection('bulkify')}
               onOpenCustomRules={() => setActiveSection('rules')}
               onBulkifyFinding={(finding: BulkificationFinding) => {
@@ -1690,6 +1901,24 @@ export default function App() {
         </Suspense>
       )}
 
+      {isSyncReviewModalOpen && (
+        <Suspense fallback={null}>
+          <OrgMetadataSyncModal
+            isOpen={isSyncReviewModalOpen}
+            files={files}
+            syncState={sfdxSyncState}
+            summary={sfdxSyncSummary}
+            operation={sfdxSyncOperation}
+            liveStatus={sfLiveStatus}
+            onClose={() => setIsSyncReviewModalOpen(false)}
+            onSelectivePush={(names, checkOnly) => handleSfdxPush(names, checkOnly)}
+            onSelectivePull={(names) => handleSfdxPull(names)}
+            onRefreshMetadata={(search, type) => handleSfdxCheckStatus(search, type)}
+            onOpenDiffForItem={handleCompareTrackedDiff}
+          />
+        </Suspense>
+      )}
+
       {isSfSetupModalOpen && (
         <Suspense fallback={null}>
           <SalesforceSetupModal
@@ -1715,6 +1944,7 @@ export default function App() {
           />
         </Suspense>
       )}
+      <OfflineIndicator />
       </div>
     </MotionConfig>
   );

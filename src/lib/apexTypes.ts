@@ -66,6 +66,7 @@ export interface ApexTestRunResult {
   coveredLines: number[];
   uncoveredLines: number[];
   executableLines: number[];
+  lineExecutionCounts?: Record<number, number>;
   methods: ApexTestMethodResult[];
   ranAt: string;
 }
@@ -356,6 +357,7 @@ export interface SfdxSyncSnapshotEntry {
   kind: ApexFileKind;
   codeHash: string;
   syncedAt: string;
+  baselineCode?: string;
 }
 
 export interface SfdxRemotePendingItem {

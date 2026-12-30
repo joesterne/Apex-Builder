@@ -29,6 +29,8 @@ interface WorkspaceSidebarProps {
   onConnectSfLive: () => void;
   onDisconnectSfLive: () => void;
   onOpenSfSetup: () => void;
+  onOpenSyncReview: () => void;
+  onCompareTrackedDiff: (item: import('../lib/apexTypes').SfdxTrackedChangeItem) => void;
   onSfdxPush: () => void;
   onSfdxPull: () => void;
   onSfdxCheckStatus: () => void;
@@ -57,6 +59,8 @@ export function WorkspaceSidebar({
   onConnectSfLive,
   onDisconnectSfLive,
   onOpenSfSetup,
+  onOpenSyncReview,
+  onCompareTrackedDiff,
   onSfdxPush,
   onSfdxPull,
   onSfdxCheckStatus,
@@ -233,6 +237,8 @@ export function WorkspaceSidebar({
         onConnectLive={onConnectSfLive}
         onDisconnectLive={onDisconnectSfLive}
         onOpenSetup={onOpenSfSetup}
+        onOpenSyncReview={onOpenSyncReview}
+        onCompareTrackedDiff={onCompareTrackedDiff}
         onPush={onSfdxPush}
         onPull={onSfdxPull}
         onCheckStatus={onSfdxCheckStatus}

@@ -2,7 +2,9 @@ import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Copy, Info, Loader2, Terminal } from 'lucide-react';
 import { CoverageProgressBar, CoveragePulseIndicator } from './CoverageProgressBar';
+import { DebugLogWaterfallPanel } from './DebugLogWaterfallPanel';
 import { DiagnosticsTabBadge } from './DiagnosticsTabBadge';
+import { GovernorLimitChart } from './GovernorLimitChart';
 import { buildSfdxCommands, generateMetadataXml } from '../lib/apexFormatter';
 import { summarizeDiagnosticsTabSignals } from '../lib/diagnosticsSignals';
 import { computeSuiteProgressMetrics, getCoverageVisualState } from '../lib/testRunnerProgress';
@@ -15,16 +17,20 @@ import type {
   WorkspaceBulkificationSummary,
 } from '../lib/apexTypes';
 
-export type BottomTab = 'problems' | 'tests' | 'governor' | 'bulkification' | 'sfdx';
+export type BottomTab = 'problems' | 'tests' | 'governor' | 'debuglog' | 'bulkification' | 'sfdx';
 
 interface BottomDiagnosticsPanelProps {
   activeTab: BottomTab;
   onChangeTab: (tab: BottomTab) => void;
   activeFile: ApexFile;
+  workspaceFiles?: ApexFile[];
   diagnostics: ApexDiagnostic[];
   latestTestResults: ApexTestRunResult[];
   executionProgress: TestExecutionProgress;
   workspaceBulkification: WorkspaceBulkificationSummary;
+  importedRawLog?: { title: string; rawLog: string } | null;
+  sfConnected?: boolean;
+  onFetchLiveLogs?: () => Promise<Array<{ id: string; logLength: number; operation: string; status: string; startTime: string; rawLog?: string }>>;
   onJumpToLine: (line: number) => void;
   onJumpToFileLine: (fileId: string, line: number) => void;
   onOpenFullBulkificationView: () => void;
@@ -37,10 +43,14 @@ export function BottomDiagnosticsPanel({
   activeTab,
   onChangeTab,
   activeFile,
+  workspaceFiles = [],
   diagnostics,
   latestTestResults,
   executionProgress,
   workspaceBulkification,
+  importedRawLog = null,
+  sfConnected = false,
+  onFetchLiveLogs,
   onJumpToLine,
   onJumpToFileLine,
   onOpenFullBulkificationView,
@@ -109,10 +119,14 @@ export function BottomDiagnosticsPanel({
   return (
     <section
       aria-label="Diagnostics and Test Output"
-      className="h-64 shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-col"
+      className={`relative z-10 ${
+        activeTab === 'governor' || activeTab === 'debuglog'
+          ? 'min-h-[320px] lg:h-[372px]'
+          : 'h-64'
+      } shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-col`}
     >
       {/* Panel Tabs */}
-      <div className="flex items-center justify-between gap-4 px-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 overflow-x-auto">
+      <div className="flex items-center justify-between gap-4 px-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 overflow-x-auto shrink-0">
         <div role="tablist" aria-label="Bottom panel views" className="flex items-center gap-5">
           <button
             type="button"
@@ -184,6 +198,20 @@ export function BottomDiagnosticsPanel({
               tone={tabSignals.governorMaxSeverity === 'error' ? 'error' : 'warning'}
               pulse={tabSignals.governorHasWarning}
             />
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'debuglog'}
+            onClick={() => onChangeTab('debuglog')}
+            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'debuglog'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <span>Debug Log</span>
           </button>
 
           <button
@@ -429,6 +457,12 @@ export function BottomDiagnosticsPanel({
 
         {activeTab === 'governor' && (
           <div className="space-y-3">
+            <GovernorLimitChart
+              latestTestResults={latestTestResults}
+              peakGovernor={peakGovernor}
+              activeFileName={activeFile.name}
+            />
+
             {tabSignals.staticGovernorFindings.length > 0 && (
               <div className="p-2.5 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
@@ -534,6 +568,26 @@ export function BottomDiagnosticsPanel({
               })}
             </div>
           </div>
+        )}
+
+        {activeTab === 'debuglog' && (
+          <DebugLogWaterfallPanel
+            workspaceFiles={workspaceFiles}
+            latestTestResults={latestTestResults}
+            importedRawLog={importedRawLog}
+            sfConnected={sfConnected}
+            onFetchLiveLogs={onFetchLiveLogs}
+            onJumpToFileLine={(fileName, line) => {
+              const target = workspaceFiles.find(
+                (f) => f.name.toLowerCase() === fileName.toLowerCase()
+              );
+              if (target) {
+                onJumpToFileLine(target.id, line);
+              } else {
+                onJumpToLine(line);
+              }
+            }}
+          />
         )}
 
         {activeTab === 'bulkification' && (

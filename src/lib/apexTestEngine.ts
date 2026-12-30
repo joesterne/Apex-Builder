@@ -164,6 +164,7 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
 
   const hasTestSetup = /@testSetup/i.test(testFile.code);
   const coveredSet = new Set<number>();
+  const lineExecutionCounts: Record<number, number> = {};
   const executableLines = targetFile ? computeExecutableLines(targetFile.code) : [];
 
   const methodResults: ApexTestMethodResult[] = parsedMethods.map((method) => {
@@ -219,15 +220,53 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
 
       while (queue.length > 0) {
         const invokedName = queue.shift()!;
+        const callPattern = new RegExp(`\\b${invokedName}\\s*\\(`, 'g');
+        const directCallCount = Math.max(1, (method.body.match(callPattern) || []).length);
         const spans = findMethodLineSpans(targetFile.code, invokedName);
         for (const span of spans) {
           const spanKey = `${span.start}:${span.end}`;
           if (seenMethodSpans.has(spanKey)) continue;
           seenMethodSpans.add(spanKey);
 
+          // Track brace depth inside loops within the method span to estimate iteration multipliers
+          let loopDepth = 0;
+          const loopEndBraceDepths: number[] = [];
+          let braceDepth = 0;
+          const lineInLoopMap = new Map<number, number>();
+
+          for (let lineNum = span.start; lineNum <= span.end; lineNum++) {
+            const rawLine = codeLines[lineNum - 1] || '';
+            const trimmedLine = rawLine.trim();
+            const isForOrWhile = /^\s*(?:for|while)\s*\(/i.test(trimmedLine);
+
+            lineInLoopMap.set(lineNum, loopDepth);
+
+            const opens = (rawLine.match(/\{/g) || []).length;
+            const closes = (rawLine.match(/\}/g) || []).length;
+
+            if (isForOrWhile && opens > 0) {
+              loopEndBraceDepths.push(braceDepth);
+              loopDepth++;
+            }
+
+            braceDepth += opens - closes;
+            while (
+              loopEndBraceDepths.length > 0 &&
+              braceDepth <= loopEndBraceDepths[loopEndBraceDepths.length - 1]
+            ) {
+              loopEndBraceDepths.pop();
+              loopDepth = Math.max(0, loopDepth - 1);
+            }
+          }
+
           for (const lineNum of executableLines) {
             if (lineNum >= span.start && lineNum <= span.end) {
               coveredSet.add(lineNum);
+              const nestedLoops = lineInLoopMap.get(lineNum) || 0;
+              const iterationWeight =
+                nestedLoops > 0 ? Math.max(1, batchSize) : 1;
+              lineExecutionCounts[lineNum] =
+                (lineExecutionCounts[lineNum] || 0) + directCallCount * iterationWeight;
             }
           }
           const methodSlice = codeLines.slice(span.start - 1, span.end).join('\n');
@@ -398,6 +437,7 @@ export function runApexTestSuite(testFile: ApexFile, workspaceFiles: ApexFile[])
     coveredLines,
     uncoveredLines,
     executableLines,
+    lineExecutionCounts,
     methods: methodResults,
     ranAt: new Date().toISOString()
   };

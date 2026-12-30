@@ -131,3 +131,36 @@ test('reconcileLiveRemoteFiles compares live org classes with local workspace', 
   assert.ok(summary.pushItems.length >= 1);
 });
 
+test('selective push and pull only apply checked metadata files', async () => {
+  const { applySelectivePullToWorkspace, applySelectivePushToSyncState } = await import('./sfdxSync');
+  const syncState = createInitialSfdxSyncState(SEED_APEX_FILES);
+  const extraFiles = [
+    ...SEED_APEX_FILES,
+    {
+      id: 'extra-service',
+      name: 'ExtraService.cls',
+      kind: 'class' as const,
+      apiVersion: '62.0',
+      code: 'public with sharing class ExtraService {}',
+      updatedAt: '2026-12-30T00:00:00Z',
+    },
+  ];
+
+  // Push only ExtraService.cls; OpportunityDiscountHandler.cls remains local-modified
+  const afterPartialPush = applySelectivePushToSyncState(
+    extraFiles,
+    syncState,
+    ['ExtraService.cls'],
+    '2026-12-30T01:00:00Z'
+  );
+  const pushSummary = computeWorkspaceSyncSummary(extraFiles, afterPartialPush);
+  assert.equal(pushSummary.pushItems.length, 1);
+  assert.equal(pushSummary.pushItems[0].fileName, 'OpportunityDiscountHandler.cls');
+
+  // Pull none of the non-matching file names; CaseRoutingHelper.cls stays queued
+  const skipPull = applySelectivePullToWorkspace(extraFiles, afterPartialPush, ['NonExistent.cls']);
+  assert.equal(skipPull.pulledCount, 0);
+  assert.equal(skipPull.nextSyncState.remotePending.length, 1);
+});
+
+

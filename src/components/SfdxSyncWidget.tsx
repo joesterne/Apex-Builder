@@ -32,6 +32,8 @@ interface SfdxSyncWidgetProps {
   onConnectLive: () => void;
   onDisconnectLive: () => void;
   onOpenSetup: () => void;
+  onOpenSyncReview: () => void;
+  onCompareTrackedDiff: (item: import('../lib/apexTypes').SfdxTrackedChangeItem) => void;
   onPush: () => void;
   onPull: () => void;
   onCheckStatus: () => void;
@@ -53,6 +55,8 @@ export function SfdxSyncWidget({
   onConnectLive,
   onDisconnectLive,
   onOpenSetup,
+  onOpenSyncReview,
+  onCompareTrackedDiff,
   onPush,
   onPull,
   onCheckStatus,
@@ -378,6 +382,14 @@ export function SfdxSyncWidget({
         </button>
       </div>
 
+      <button
+        type="button"
+        onClick={onOpenSyncReview}
+        className="w-full inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors"
+      >
+        <span>Review Selective Pull / Deploy ({totalPending})</span>
+      </button>
+
       {/* Sync Summary & Expandable Queue */}
       <div className="space-y-1.5">
         <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
@@ -434,12 +446,15 @@ export function SfdxSyncWidget({
 
                       const canSelectLocal = item.status !== 'remote-new';
                       return (
-                        <li key={`${item.direction}-${item.fileId}`}>
+                        <li
+                          key={`${item.direction}-${item.fileId}`}
+                          className="flex items-center justify-between gap-1 px-1.5 py-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                        >
                           {canSelectLocal ? (
                             <button
                               type="button"
                               onClick={() => onSelectFile(item.fileId)}
-                              className="w-full flex items-center justify-between gap-2 px-1.5 py-1 text-left rounded hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                              className="flex-1 flex items-center justify-between gap-2 text-left min-w-0"
                             >
                               <span className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate">
                                 {item.fileName}
@@ -449,7 +464,7 @@ export function SfdxSyncWidget({
                               </span>
                             </button>
                           ) : (
-                            <div className="flex items-center justify-between gap-2 px-1.5 py-1">
+                            <div className="flex-1 flex items-center justify-between gap-2 min-w-0">
                               <span className="font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate">
                                 {item.fileName}
                               </span>
@@ -458,6 +473,14 @@ export function SfdxSyncWidget({
                               </span>
                             </div>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() => onCompareTrackedDiff(item)}
+                            className="px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300 hover:underline shrink-0"
+                          >
+                            Diff
+                          </button>
                         </li>
                       );
                     })}

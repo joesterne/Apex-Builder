@@ -71,12 +71,19 @@ export function createInitialSfdxSyncState(seedFiles: ApexFile[]): SfdxSyncState
     // Keep OpportunityDiscountHandler.cls visibly modified locally relative to scratch org
     // so developers immediately see both push and pull tracking in action.
     const isLocallyEditedSeed = file.id === 'opp-discount-handler';
+    const seedBaselineCode = isLocallyEditedSeed
+      ? file.code.replace(
+          /for \(Opportunity opp : newOpps\) \{[\s\S]*?public static Decimal/,
+          `Set<Id> accountIds = new Set<Id>();\n        for (Opportunity opp : newOpps) {\n            if (opp.AccountId != null) accountIds.add(opp.AccountId);\n        }\n        Map<Id, Account> parentById = new Map<Id, Account>(\n            [SELECT Id, Rating FROM Account WHERE Id IN :accountIds WITH USER_MODE]\n        );\n        for (Opportunity opp : newOpps) {\n            Account parentAcc = parentById.get(opp.AccountId);\n            if (parentAcc != null && parentAcc.Rating == 'Hot') {\n                opp.Discount_Percent__c = ENTERPRISE_DISCOUNT;\n            } else {\n                opp.Discount_Percent__c = STANDARD_DISCOUNT;\n            }\n        }\n    }\n\n    public static Decimal`
+        )
+      : file.code;
     baselines[file.id] = {
       fileId: file.id,
       fileName: file.name,
       kind: file.kind,
       codeHash: isLocallyEditedSeed ? '00000000' : hashApexSource(file.code),
       syncedAt: '2026-12-15T08:00:00Z',
+      baselineCode: seedBaselineCode,
     };
   }
 
@@ -215,18 +222,25 @@ export function computeWorkspaceSyncSummary(
   };
 }
 
-export function applyPushToSyncState(
+export function applySelectivePushToSyncState(
   files: ApexFile[],
   syncState: SfdxSyncState,
+  selectedFileNames?: string[],
   nowIso: string = new Date().toISOString()
 ): SfdxSyncState {
+  const allowAll = !selectedFileNames || selectedFileNames.length === 0;
+  const allowSet = new Set((selectedFileNames || []).map((n) => n.toLowerCase()));
   const summary = computeWorkspaceSyncSummary(files, syncState);
   const nextBaselines: Record<string, SfdxSyncSnapshotEntry> = { ...syncState.baselines };
   const pushedNames = new Set<string>();
 
   for (const file of files) {
     const status = summary.statusByFileId[file.id];
-    if (status === 'local-modified' || status === 'local-new' || status === 'conflict') {
+    const isCandidate =
+      status === 'local-modified' || status === 'local-new' || status === 'conflict';
+    const isSelected = allowAll || allowSet.has(file.name.toLowerCase());
+
+    if (isCandidate && isSelected) {
       pushedNames.add(file.name.toLowerCase());
       nextBaselines[file.id] = {
         fileId: file.id,
@@ -234,14 +248,16 @@ export function applyPushToSyncState(
         kind: file.kind,
         codeHash: hashApexSource(file.code),
         syncedAt: nowIso,
+        baselineCode: file.code,
       };
-    } else if (!nextBaselines[file.id]) {
+    } else if (!nextBaselines[file.id] && isSelected) {
       nextBaselines[file.id] = {
         fileId: file.id,
         fileName: file.name,
         kind: file.kind,
         codeHash: hashApexSource(file.code),
         syncedAt: nowIso,
+        baselineCode: file.code,
       };
     }
   }
@@ -259,13 +275,22 @@ export function applyPushToSyncState(
     lastActionSummary:
       count > 0
         ? `Pushed ${count} metadata file${count === 1 ? '' : 's'} to ${syncState.scratchOrgAlias}`
-        : `Scratch org ${syncState.scratchOrgAlias} already matches local source`,
+        : `Scratch org ${syncState.scratchOrgAlias} already matches selected local source`,
   };
 }
 
-export function applyPullToWorkspace(
+export function applyPushToSyncState(
   files: ApexFile[],
   syncState: SfdxSyncState,
+  nowIso: string = new Date().toISOString()
+): SfdxSyncState {
+  return applySelectivePushToSyncState(files, syncState, undefined, nowIso);
+}
+
+export function applySelectivePullToWorkspace(
+  files: ApexFile[],
+  syncState: SfdxSyncState,
+  selectedFileNames?: string[],
   nowIso: string = new Date().toISOString()
 ): { nextFiles: ApexFile[]; nextSyncState: SfdxSyncState; pulledCount: number } {
   if (syncState.remotePending.length === 0) {
@@ -280,11 +305,19 @@ export function applyPullToWorkspace(
     };
   }
 
+  const allowAll = !selectedFileNames || selectedFileNames.length === 0;
+  const allowSet = new Set((selectedFileNames || []).map((n) => n.toLowerCase()));
   const nextFiles = [...files];
   const nextBaselines = { ...syncState.baselines };
+  const remainingRemote: SfdxRemotePendingItem[] = [];
   let pulledCount = 0;
 
   for (const remote of syncState.remotePending) {
+    if (!allowAll && !allowSet.has(remote.fileName.toLowerCase())) {
+      remainingRemote.push(remote);
+      continue;
+    }
+
     const existingIdx = nextFiles.findIndex(
       (f) => f.name.toLowerCase() === remote.fileName.toLowerCase()
     );
@@ -302,6 +335,7 @@ export function applyPullToWorkspace(
         kind: updatedFile.kind,
         codeHash: hashApexSource(updatedFile.code),
         syncedAt: nowIso,
+        baselineCode: updatedFile.code,
       };
     } else {
       const createdFile: ApexFile = {
@@ -319,6 +353,7 @@ export function applyPullToWorkspace(
         kind: createdFile.kind,
         codeHash: hashApexSource(createdFile.code),
         syncedAt: nowIso,
+        baselineCode: createdFile.code,
       };
     }
     pulledCount += 1;
@@ -329,12 +364,23 @@ export function applyPullToWorkspace(
     nextSyncState: {
       ...syncState,
       baselines: nextBaselines,
-      remotePending: [],
+      remotePending: remainingRemote,
       lastPullAt: nowIso,
-      lastActionSummary: `Pulled ${pulledCount} metadata component${pulledCount === 1 ? '' : 's'} from ${syncState.scratchOrgAlias}`,
+      lastActionSummary:
+        pulledCount > 0
+          ? `Pulled ${pulledCount} metadata component${pulledCount === 1 ? '' : 's'} from ${syncState.scratchOrgAlias}`
+          : `No selected remote items pulled from ${syncState.scratchOrgAlias}`,
     },
     pulledCount,
   };
+}
+
+export function applyPullToWorkspace(
+  files: ApexFile[],
+  syncState: SfdxSyncState,
+  nowIso: string = new Date().toISOString()
+): { nextFiles: ApexFile[]; nextSyncState: SfdxSyncState; pulledCount: number } {
+  return applySelectivePullToWorkspace(files, syncState, undefined, nowIso);
 }
 
 export function loadSavedSfdxSyncState(seedFiles: ApexFile[]): SfdxSyncState {

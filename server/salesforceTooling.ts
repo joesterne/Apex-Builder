@@ -248,6 +248,73 @@ export async function pullLiveApexLogs(
   return logs;
 }
 
+export interface LiveExecuteAnonymousResponse {
+  compiled: boolean;
+  success: boolean;
+  line: number;
+  column: number;
+  compileProblem: string | null;
+  exceptionMessage: string | null;
+  exceptionStackTrace: string | null;
+  durationMs: number;
+  orgLabel: string;
+  rawLog?: string;
+}
+
+export async function executeAnonymousLiveApex(
+  sessionId: string,
+  session: SalesforceSessionEntry,
+  apexCode: string
+): Promise<LiveExecuteAnonymousResponse> {
+  const apiVer = session.apiVersion || '62.0';
+  const startedAt = Date.now();
+  const encodedBody = encodeURIComponent(apexCode);
+
+  const res = await salesforceApiFetch({
+    sessionId,
+    session,
+    path: `/services/data/v${apiVer}/tooling/executeAnonymous/?anonymousBody=${encodedBody}`,
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Salesforce executeAnonymous failed (${res.status}): ${errText.slice(0, 220)}`);
+  }
+
+  const data = (await res.json()) as {
+    compiled?: boolean;
+    success?: boolean;
+    line?: number;
+    column?: number;
+    compileProblem?: string | null;
+    exceptionMessage?: string | null;
+    exceptionStackTrace?: string | null;
+  };
+
+  let rawLog: string | undefined;
+  if (data.compiled) {
+    try {
+      const logs = await pullLiveApexLogs(sessionId, session);
+      rawLog = logs[0]?.rawLog;
+    } catch {
+      // Non-fatal: org may not have TraceFlags enabled for the current user
+    }
+  }
+
+  return {
+    compiled: Boolean(data.compiled),
+    success: Boolean(data.success),
+    line: typeof data.line === 'number' ? data.line : -1,
+    column: typeof data.column === 'number' ? data.column : -1,
+    compileProblem: data.compileProblem ?? null,
+    exceptionMessage: data.exceptionMessage ?? null,
+    exceptionStackTrace: data.exceptionStackTrace ?? null,
+    durationMs: Math.max(1, Date.now() - startedAt),
+    orgLabel: session.orgName || session.username || 'Connected Salesforce Org',
+    rawLog,
+  };
+}
+
 function stripApexExtension(fileName: string): string {
   return fileName.replace(/\.(cls|trigger|apex)$/i, '');
 }

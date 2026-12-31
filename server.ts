@@ -27,7 +27,12 @@ import {
   saveSalesforceSession,
   setRuntimeSalesforceConfig,
 } from './server/salesforceOAuth.ts';
-import { deployLiveApexMetadata, pullLiveApexLogs, pullLiveApexMetadata } from './server/salesforceTooling.ts';
+import {
+  deployLiveApexMetadata,
+  executeAnonymousLiveApex,
+  pullLiveApexLogs,
+  pullLiveApexMetadata,
+} from './server/salesforceTooling.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -442,6 +447,42 @@ async function startServer() {
       res.json({ logs });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to retrieve ApexLog entries from Salesforce org.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.post('/api/salesforce/execute-anonymous', async (req: Request, res: Response) => {
+    if (
+      !isAllowedRequestOrigin(req.headers.origin, {
+        allowDirectLocalHttp: isDirectLocalHttpRequest(req),
+      })
+    ) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const session = getSalesforceSession(sid);
+    if (!sid || !session) {
+      res.status(401).json({ error: 'No active Salesforce org session. Connect Sandbox or Production first.' });
+      return;
+    }
+
+    const { code } = req.body as { code?: unknown };
+    if (typeof code !== 'string' || !code.trim()) {
+      res.status(400).json({ error: 'Provide non-empty Anonymous Apex code to execute.' });
+      return;
+    }
+    if (code.length > 32768) {
+      res.status(400).json({ error: 'Anonymous Apex script exceeds 32 KB execution limit.' });
+      return;
+    }
+
+    try {
+      const result = await executeAnonymousLiveApex(sid, session, code);
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Salesforce Anonymous Apex execution failed.';
       res.status(500).json({ error: msg });
     }
   });

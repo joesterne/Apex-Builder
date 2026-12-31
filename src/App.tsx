@@ -161,6 +161,9 @@ export default function App() {
     activeFileId || SEED_APEX_FILES[0].id,
   ]);
   const [externalEditorDiff, setExternalEditorDiff] = useState<ExternalDiffTarget | null>(null);
+  const [importedRawLog, setImportedRawLog] = useState<{ title: string; rawLog: string } | null>(
+    null
+  );
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const [isNewFileModalOpen, setIsNewFileModalOpen] = useState(false);
   const [isCsvReportModalOpen, setIsCsvReportModalOpen] = useState(false);
@@ -1693,7 +1696,13 @@ export default function App() {
               latestTestResults={testResults}
               executionProgress={executionProgress}
               workspaceBulkification={workspaceBulkification}
+              importedRawLog={importedRawLog}
               sfConnected={Boolean(sfLiveStatus?.connected)}
+              sfOrgLabel={sfLiveStatus?.orgName || sfLiveStatus?.username}
+              onInspectDebugLog={(title, rawLog) => {
+                setImportedRawLog({ title, rawLog });
+                setBottomTab('debuglog');
+              }}
               onFetchLiveLogs={handleFetchLiveApexLogs}
               onJumpToLine={(line) => setActiveLine(line)}
               onJumpToFileLine={(fileId, line) => selectEditorFile(fileId, line)}

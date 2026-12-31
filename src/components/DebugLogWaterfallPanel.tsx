@@ -101,14 +101,27 @@ export function DebugLogWaterfallPanel({
     return items;
   }, [latestTestResults]);
 
+  const initialCustomTrace = useMemo(
+    () =>
+      importedRawLog?.rawLog
+        ? parseRawApexDebugLog(importedRawLog.rawLog, importedRawLog.title)
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+
   const [selectedOptionId, setSelectedOptionId] = useState<string>(
-    () => methodOptions[0]?.id || ''
+    () => (initialCustomTrace ? '__custom__' : methodOptions[0]?.id || '')
   );
   const [categoryFilter, setCategoryFilter] = useState<DebugLogCategoryFilter>('all');
   const [isPasteOpen, setIsPasteOpen] = useState(false);
   const [pastedLogText, setPastedLogText] = useState('');
-  const [customParsedTrace, setCustomParsedTrace] = useState<DebugLogTraceSummary | null>(null);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [customParsedTrace, setCustomParsedTrace] = useState<DebugLogTraceSummary | null>(
+    initialCustomTrace
+  );
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    () => initialCustomTrace?.root.id || null
+  );
   const [fetchingLogs, setFetchingLogs] = useState(false);
   const [fetchLogError, setFetchLogError] = useState<string | null>(null);
 
@@ -116,6 +129,8 @@ export function DebugLogWaterfallPanel({
     if (importedRawLog?.rawLog) {
       const parsed = parseRawApexDebugLog(importedRawLog.rawLog, importedRawLog.title);
       setCustomParsedTrace(parsed);
+      setSelectedOptionId('__custom__');
+      setExpandedIds(new Set(collectExpandableNodeIds(parsed.root)));
       setSelectedNodeId(parsed.root.id);
     }
   }, [importedRawLog]);
@@ -151,7 +166,7 @@ export function DebugLogWaterfallPanel({
       setExpandedIds(new Set(collectExpandableNodeIds(activeTrace.root)));
       setSelectedNodeId(activeTrace.root.id);
     }
-  }, [activeTrace?.title, activeTrace?.source]);
+  }, [activeTrace]);
 
   const rows = useMemo(() => {
     if (!activeTrace) return [];

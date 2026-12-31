@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Copy, Info, Loader2, Terminal } from 'lucide-react';
+import { AnonymousApexConsolePanel } from './AnonymousApexConsolePanel';
 import { CoverageProgressBar, CoveragePulseIndicator } from './CoverageProgressBar';
 import { DebugLogWaterfallPanel } from './DebugLogWaterfallPanel';
 import { DiagnosticsTabBadge } from './DiagnosticsTabBadge';
@@ -17,7 +18,14 @@ import type {
   WorkspaceBulkificationSummary,
 } from '../lib/apexTypes';
 
-export type BottomTab = 'problems' | 'tests' | 'governor' | 'debuglog' | 'bulkification' | 'sfdx';
+export type BottomTab =
+  | 'problems'
+  | 'tests'
+  | 'governor'
+  | 'debuglog'
+  | 'anonymous'
+  | 'bulkification'
+  | 'sfdx';
 
 interface BottomDiagnosticsPanelProps {
   activeTab: BottomTab;
@@ -30,6 +38,8 @@ interface BottomDiagnosticsPanelProps {
   workspaceBulkification: WorkspaceBulkificationSummary;
   importedRawLog?: { title: string; rawLog: string } | null;
   sfConnected?: boolean;
+  sfOrgLabel?: string;
+  onInspectDebugLog?: (title: string, rawLog: string) => void;
   onFetchLiveLogs?: () => Promise<Array<{ id: string; logLength: number; operation: string; status: string; startTime: string; rawLog?: string }>>;
   onJumpToLine: (line: number) => void;
   onJumpToFileLine: (fileId: string, line: number) => void;
@@ -50,6 +60,8 @@ export function BottomDiagnosticsPanel({
   workspaceBulkification,
   importedRawLog = null,
   sfConnected = false,
+  sfOrgLabel,
+  onInspectDebugLog,
   onFetchLiveLogs,
   onJumpToLine,
   onJumpToFileLine,
@@ -120,20 +132,20 @@ export function BottomDiagnosticsPanel({
     <section
       aria-label="Diagnostics and Test Output"
       className={`relative z-10 ${
-        activeTab === 'governor' || activeTab === 'debuglog'
-          ? 'min-h-[320px] lg:h-[372px]'
+        activeTab === 'governor' || activeTab === 'debuglog' || activeTab === 'anonymous'
+          ? 'min-h-[340px] lg:h-[388px]'
           : 'h-64'
       } shrink-0 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 flex flex-col`}
     >
       {/* Panel Tabs */}
-      <div className="flex items-center justify-between gap-4 px-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 overflow-x-auto shrink-0">
-        <div role="tablist" aria-label="Bottom panel views" className="flex items-center gap-5">
+      <div className="flex items-center justify-between gap-2 px-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 overflow-x-auto shrink-0">
+        <div role="tablist" aria-label="Bottom panel views" className="flex items-center gap-3">
           <button
             type="button"
             role="tab"
             aria-selected={activeTab === 'problems'}
             onClick={() => onChangeTab('problems')}
-            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'problems'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -158,7 +170,7 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'tests'}
             onClick={() => onChangeTab('tests')}
-            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'tests'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -186,7 +198,7 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'governor'}
             onClick={() => onChangeTab('governor')}
-            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'governor'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -205,7 +217,7 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'debuglog'}
             onClick={() => onChangeTab('debuglog')}
-            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'debuglog'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -217,9 +229,23 @@ export function BottomDiagnosticsPanel({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'anonymous'}
+            onClick={() => onChangeTab('anonymous')}
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+              activeTab === 'anonymous'
+                ? 'border-sky-600 text-slate-900 dark:text-slate-100'
+                : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <span>Anonymous Apex</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'bulkification'}
             onClick={() => onChangeTab('bulkification')}
-            className={`inline-flex items-center gap-1.5 py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1 py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'bulkification'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -238,7 +264,7 @@ export function BottomDiagnosticsPanel({
             role="tab"
             aria-selected={activeTab === 'sfdx'}
             onClick={() => onChangeTab('sfdx')}
-            className={`py-2.5 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+            className={`py-2 text-[11px] font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 ${
               activeTab === 'sfdx'
                 ? 'border-sky-600 text-slate-900 dark:text-slate-100'
                 : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -586,6 +612,17 @@ export function BottomDiagnosticsPanel({
               } else {
                 onJumpToLine(line);
               }
+            }}
+          />
+        )}
+
+        {activeTab === 'anonymous' && (
+          <AnonymousApexConsolePanel
+            workspaceFiles={workspaceFiles}
+            sfConnected={sfConnected}
+            sfOrgLabel={sfOrgLabel}
+            onInspectInWaterfall={(title, rawLog) => {
+              onInspectDebugLog?.(title, rawLog);
             }}
           />
         )}
